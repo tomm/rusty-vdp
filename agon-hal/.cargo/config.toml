@@ -1,0 +1,23 @@
+[build]
+target = "xtensa-esp32-espidf"
+
+[target.xtensa-esp32-espidf]
+# ldproxy, after moving the hot path into IRAM (see ld-iram.py).
+linker = "./ld-iram.py"
+runner = "espflash flash --monitor"
+rustflags = [
+    "--cfg", "espidf_time64",
+    # ESP32 PSRAM cache bug workaround for Rust code (std included, via
+    # build-std), matching CONFIG_SPIRAM_CACHE_WORKAROUND_STRATEGY_MEMW that
+    # ESP-IDF applies to its C code, and agon-vdp's -mfix-esp32-psram-cache-issue.
+    "-C", "llvm-args=-mfix-esp32-psram-cache-issue -mfix-esp32-psram-cache-strategy=memw",
+]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+MCU = "esp32"
+# Keep the ESP-IDF checkout inside this crate rather than ~/.espressif.
+ESP_IDF_TOOLS_INSTALL_DIR = "workspace"
+ESP_IDF_SDKCONFIG_DEFAULTS = "sdkconfig.defaults"

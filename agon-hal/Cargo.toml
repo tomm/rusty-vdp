@@ -1,0 +1,49 @@
+[package]
+name = "agon-hal"
+description = "rusty-vdp HAL for the Agon's ESP32 (ESP-IDF, Rust std)"
+version = "0.1.0"
+edition = "2024"
+# Built with the Xtensa "esp" toolchain; see rust-toolchain.toml and
+# .cargo/config.toml. Not a member of the host workspace.
+
+[workspace]
+
+[features]
+# Log every VDPSerial byte to DBGSerial: "<xx" from MOS, ">xx" to MOS.
+# Slows VDPSerial to DBGSerial's speed; for diagnosing protocol stalls.
+trace-vdpserial = []
+# Debug logging of audio and graphics commands (see rusty-vdp).
+log-audio = ["rusty-vdp/log-audio"]
+log-graphics = ["rusty-vdp/log-graphics"]
+# At start-up, run vdpbench's tests on the VDP (rusty-vdp's bench.rs)
+# and print the results on DBGSerial, then carry on as usual.
+bench-probe = ["rusty-vdp/bench"]
+
+[dependencies]
+rusty-vdp = { path = "../rusty-vdp" }
+esp32-ulp = { path = "../esp32-ulp" }
+esp-idf-svc = "0.54"
+
+[build-dependencies]
+embuild = "0.33"
+
+[[bin]]
+name = "rusty-vdp-agon"
+path = "src/bin/rusty-vdp-agon.rs"
+harness = false
+test = false
+bench = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+
+# The video interrupt handler and its rendering run from IRAM, and must not
+# call into flash. At "s", generic helpers (iterator adapters) instantiated
+# here are shared and left out of line, in flash; at 3 they are inlined.
+[profile.release.package.agon-hal]
+opt-level = 3
+
+[profile.dev]
+debug = true
+opt-level = "z"
