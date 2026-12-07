@@ -1,0 +1,45 @@
+# Agon VDP: ESP32-PICO-D4 @ 240MHz, 80MHz QIO flash (as agon-vdp's platformio.ini)
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Rust std needs a larger main task stack than the IDF default. 8000 bytes
+# overflowed now and then just after mode changes (interrupt frames are
+# saved on the interrupted task's stack, so the peak varies).
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+
+# ESP32 UART0 is DBGSerial (USB serial), owned by the HAL; keep the IDF console
+# at the same baud rate so boot messages are readable too.
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+
+# PSRAM, as agon-vdp (BOARD_HAS_PSRAM; Arduino-ESP32's sdkconfig). malloc()
+# -- and so every Rust heap allocation -- may return PSRAM: small requests
+# prefer internal DRAM, larger ones PSRAM. Buffers that must be in internal
+# RAM (e.g. DMA) are allocated explicitly via agon_hal::mem.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_TYPE_AUTO=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_CACHE_WORKAROUND=y
+CONFIG_SPIRAM_CACHE_WORKAROUND_STRATEGY_MEMW=y
+
+# ULP FSM coprocessor: runs the PS/2 keyboard protocol, as agon-vdp (FabGL).
+# Reserves the start of RTC slow memory for its program and mailbox
+# (esp32_ulp::ps2::MEMORY_WORDS words).
+CONFIG_ULP_COPROC_ENABLED=y
+CONFIG_ULP_COPROC_TYPE_FSM=y
+CONFIG_ULP_COPROC_RESERVE_MEM=2048
+
+# Cores (specification.md, "ESP32 cores"): core 1 is only for video and
+# audio (the I2S1 and I2S0 interrupts and the audio task, which the HAL
+# places there itself). Everything else goes on core 0: the main task (the
+# VDU loop), which also allocates the UART interrupts, threads spawned
+# without a core (std::thread, via pthreads), and IDF's own tasks. The
+# per-core IPC and idle tasks, and the tick interrupt, stay on both.
+CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y
+CONFIG_PTHREAD_DEFAULT_CORE_0=y
+CONFIG_ESP_TIMER_TASK_AFFINITY_CPU0=y
+CONFIG_ESP_TIMER_ISR_AFFINITY_CPU0=y
+CONFIG_FREERTOS_TIMER_TASK_AFFINITY_CPU0=y
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y

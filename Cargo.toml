@@ -1,0 +1,18 @@
+# Host workspace: the platform-agnostic core and the host HAL.
+#
+# The agon-hal crate is deliberately NOT a member: it needs the Xtensa "esp"
+# toolchain and the xtensa-esp32-espidf target, configured in its own
+# directory (agon-hal/rust-toolchain.toml and agon-hal/.cargo/config.toml).
+[workspace]
+resolver = "3"
+members = ["rusty-vdp", "host-hal", "esp32-ulp"]
+exclude = ["agon-hal", "agon-vdp", "flexe-agon-emulator"]
+
+[workspace.package]
+version = "2.16.0-rev2"
+edition = "2024"
+
+# Host scanout converts a whole frame to RGB888 at the mode's refresh rate:
+# unoptimised, that takes longer than a 60Hz frame.
+[profile.dev.package.host-hal]
+opt-level = 3

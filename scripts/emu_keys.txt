@@ -1,0 +1,18 @@
+# Typed at the MOS prompt by `make emu-test` (flexe-agon-emulator's
+# AGON_FLEXE_KEYS): ms of emulated ESP32 time, PS/2 set 2 code, d/u.
+# "Hi !" with left shift, then Return; from 12s, once MOS is at its prompt
+# on both rusty-vdp and agon-vdp (which boots more slowly).
+12000 12 d # left shift
+12050 33 d # H
+12100 33 u
+12150 12 u
+12200 43 d # i
+12250 43 u
+12300 29 d # space
+12350 29 u
+12400 12 d
+12450 16 d # ! (shift-1)
+12500 16 u
+12550 12 u
+12600 5a d # Return
+12650 5a u

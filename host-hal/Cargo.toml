@@ -1,0 +1,17 @@
+[package]
+name = "host-hal"
+description = "rusty-vdp HAL for running on the host as a normal program"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# Debug logging of audio and graphics commands (see rusty-vdp).
+log-audio = ["rusty-vdp/log-audio"]
+log-graphics = ["rusty-vdp/log-graphics"]
+
+[dependencies]
+rusty-vdp = { path = "../rusty-vdp" }
+
+[[bin]]
+name = "rusty-vdp-host"
+path = "src/bin/rusty-vdp-host.rs"

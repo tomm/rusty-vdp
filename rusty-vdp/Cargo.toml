@@ -1,0 +1,16 @@
+[package]
+name = "rusty-vdp"
+description = "Platform-agnostic core of the rusty-vdp Agon VDP"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# Debug logging of commands that are logged every time they are used, too
+# often to leave on: audio and buffer commands, and colour, viewport,
+# origin and plotting commands.
+log-audio = []
+log-graphics = []
+# vdpbench's tests, run on the VDP itself (bench.rs), for HALs to time.
+bench = []
+
+[dependencies]

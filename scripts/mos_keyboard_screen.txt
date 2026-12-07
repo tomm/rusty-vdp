@@ -1,0 +1,7 @@
+Agon Rusty VDP Version 2.16.0-alpha1
+Agon Platform MOS Version 3.0.2 Arthur
+
+/ *Hi !
+
+Invalid command
+/ *

@@ -1,0 +1,49 @@
+# Functions moved from flash to IRAM by ld-iram.py: the command processor's
+# hot path. Run from flash, its speed depended on how the 32 KB flash cache
+# happened to fit it around everything else, and so changed from build to
+# build. One glob per line, matched against v0-mangled symbol names
+# (`E<length><name>` ends a RustyVdp<AgonHAL> method's path). A glob that
+# matches nothing is not an error: see target/iram-hot.txt after a build.
+# IRAM left over after this goes to the heap.
+
+# Command loop and dispatch.
+*AgonHALE12process_next*
+*AgonHALE11vdu_command*
+*AgonHALE9write_vdu*
+*AgonHALE10bench_test*
+*AgonHALE3vdu*
+*AgonHALE8vdu_peek*
+*AgonHALE10flush_echo*
+*AgonHALE9push_echo*
+*AgonHALE11read_byte_t*
+*AgonHALE10read_arg_t*
+*AgonHALE11read_serial*
+_RNvXCs*_8agon_hal*_9rusty_vdp3Hal10read_input
+
+# Called around every command.
+*AgonHALE12hide_sprites*
+*AgonHALE12show_sprites*
+*AgonHALE18show_sprites_after*
+*AgonHALE19process_event_queue*
+*AgonHALE12poll_console*
+*AgonHALE14vsync_deadline*
+*AgonHALE14frame_duration*
+*AgonHALE11hide_cursor*
+_RNvM*_3std3sys3pal4unix4timeNtB*_8Timespec*
+_RNv*_3std4timeNtB*_7Instant*
+
+# Graphics.
+*AgonHALE4plot*
+_RNvMs*_NtCs*_9rusty_vdp4draw*
+_RINvMs*_NtCs*_9rusty_vdp4draw*
+_RNvNtCs*_9rusty_vdp4draw*
+_RNvNtCs*_9rusty_vdp6packed*
+*AgonHALE16draw_bitmap_data*
+
+# Text.
+*AgonHALE9plot_char*
+*AgonHALE9vdu_print*
+
+# Framebuffer access.
+_RNvM*_NtCs*_8agon_hal5video*
+_RNvXCs*_8agon_hal*_9rusty_vdp3Hal??video_*

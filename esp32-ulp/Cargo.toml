@@ -1,0 +1,7 @@
+[package]
+name = "esp32-ulp"
+version.workspace = true
+edition.workspace = true
+description = "ESP32 ULP FSM assembler and the PS/2 keyboard program for rusty-vdp"
+
+[dependencies]
