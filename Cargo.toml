@@ -16,3 +16,12 @@ edition = "2024"
 # unoptimised, that takes longer than a 60Hz frame.
 [profile.dev.package.host-hal]
 opt-level = 3
+
+[package]
+name = "vdp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rusty-vdp = { path = "rusty-vdp" }
+host-hal = { path = "host-hal" }

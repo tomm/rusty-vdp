@@ -16,3 +16,11 @@ dependencies = [
 [[package]]
 name = "rusty-vdp"
 version = "2.16.0-rev2"
+
+[[package]]
+name = "vdp"
+version = "2.16.0-rev2"
+dependencies = [
+ "host-hal",
+ "rusty-vdp",
+]
