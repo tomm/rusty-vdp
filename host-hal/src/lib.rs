@@ -23,7 +23,7 @@ pub use video::Frame;
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -88,19 +88,19 @@ impl HostHAL {
     /// VDPSerial, video, keyboard and audio, typically moved into a thread
     /// (e.g. one running MOS).
     pub fn with_connector() -> (Self, HostHALConnector) {
-        let (mos_tx, vdp_rx) = mpsc::channel();
-        let (vdp_tx, mos_rx) = mpsc::channel();
-        let (key_tx, key_rx) = mpsc::channel();
-        let (keyboard_tx, keyboard_rx) = mpsc::channel();
-        let (mouse_report_tx, mouse_report_rx) = mpsc::channel();
-        let (mouse_tx, mouse_rx) = mpsc::channel();
-        let (dbg_serial_tx, dbg_serial_rx) = mpsc::channel();
+        let (mos_tx, vdp_rx) = crossbeam_channel::unbounded();
+        let (vdp_tx, mos_rx) = crossbeam_channel::unbounded();
+        let (key_tx, key_rx) = crossbeam_channel::unbounded();
+        let (keyboard_tx, keyboard_rx) = crossbeam_channel::unbounded();
+        let (mouse_report_tx, mouse_report_rx) = crossbeam_channel::unbounded();
+        let (mouse_tx, mouse_rx) = crossbeam_channel::unbounded();
+        let (dbg_serial_tx, dbg_serial_rx) = crossbeam_channel::unbounded();
         let (video, frame_rx) = video::Video::start();
         let audio = HostAudio::default();
         // One forwarder per source keeps the connector's plain channels
         // while letting the VDP wait on both at once. They end when the
         // connector's senders are dropped.
-        let (input_tx, input_rx) = mpsc::channel();
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
         forward(vdp_rx, input_tx.clone(), Input::Serial);
         forward(key_rx, input_tx.clone(), Input::Key);
         forward(mouse_report_rx, input_tx, Input::Mouse);

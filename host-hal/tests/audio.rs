@@ -1,7 +1,7 @@
 //! Pulling audio from a HostHAL VDP through the connector, with notes
 //! played by "MOS" over VDPSerial.
 
-use std::sync::mpsc::Receiver;
+use crossbeam_channel::Receiver;
 use std::thread;
 use std::time::Duration;
 

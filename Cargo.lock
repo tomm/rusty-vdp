@@ -3,6 +3,21 @@
 version = 4
 
 [[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-utils"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+
+[[package]]
 name = "esp32-ulp"
 version = "2.16.0-rev2"
 
@@ -10,6 +25,7 @@ version = "2.16.0-rev2"
 name = "host-hal"
 version = "2.16.0-rev2"
 dependencies = [
+ "crossbeam-channel",
  "rusty-vdp",
 ]
 

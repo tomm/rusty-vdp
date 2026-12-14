@@ -10,7 +10,7 @@
 #![forbid(unsafe_code)]
 
 use std::process::ExitCode;
-use std::sync::mpsc::Receiver;
+use crossbeam_channel::{Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 

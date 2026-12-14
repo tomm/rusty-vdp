@@ -1,6 +1,6 @@
 //! Checks the frames a HostHAL VDP scans out through the connector.
 
-use std::sync::mpsc::{Receiver, TryRecvError};
+use crossbeam_channel::{Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 

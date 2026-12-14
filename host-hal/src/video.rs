@@ -2,7 +2,7 @@
 //! complete RGB888 frames at the mode's refresh rate, as a display would
 //! scan out real hardware.
 
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use crossbeam_channel::{Sender, Receiver, TrySendError, bounded};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -123,7 +123,7 @@ impl Video {
     /// Start scanout, sending frames to the returned receiver.
     pub(crate) fn start() -> (Video, Receiver<Frame>) {
         let screen = Arc::new(Mutex::new(None));
-        let (tx, rx) = sync_channel(FRAME_QUEUE);
+        let (tx, rx) = bounded(FRAME_QUEUE);
         let weak = Arc::downgrade(&screen);
         thread::Builder::new()
             .name("host-hal scanout".into())
@@ -265,7 +265,7 @@ impl Video {
 
 /// Scanout thread: once per frame period, convert the framebuffer to RGB888
 /// and send it. Ends when the [`Video`] is dropped or the receiver is gone.
-fn scanout(screen: Weak<Mutex<Option<Screen>>>, tx: SyncSender<Frame>) {
+fn scanout(screen: Weak<Mutex<Option<Screen>>>, tx: Sender<Frame>) {
     let mut next = Instant::now();
     loop {
         let Some(screen) = screen.upgrade() else {

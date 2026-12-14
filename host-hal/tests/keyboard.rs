@@ -1,7 +1,7 @@
 //! Typing on a HostHAL VDP's keyboard: keycode packets reach MOS over
 //! VDPSerial, and the VDP drives the keyboard's LEDs and repeat rate.
 
-use std::sync::mpsc::Receiver;
+use crossbeam_channel::Receiver;
 use std::thread;
 use std::time::Duration;
 

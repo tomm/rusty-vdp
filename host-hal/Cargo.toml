@@ -10,6 +10,7 @@ log-audio = ["rusty-vdp/log-audio"]
 log-graphics = ["rusty-vdp/log-graphics"]
 
 [dependencies]
+crossbeam-channel = "0.5.17"
 rusty-vdp = { path = "../rusty-vdp" }
 
 [[bin]]

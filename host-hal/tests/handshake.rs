@@ -1,7 +1,7 @@
 //! Plays MOS against a HostHAL VDP over the connector's VDPSerial
 //! channels.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use crossbeam_channel::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
