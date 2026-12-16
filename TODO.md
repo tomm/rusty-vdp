@@ -6,6 +6,10 @@ their arguments where the length is fixed, so the VDU stream stays in
 sync; those with variable-length arguments (sprites/bitmaps, fonts, ...)
 cannot be skipped reliably.
 
+## Bugs
+- [ ] Flicker on caged bird in `chuckie`, on hardware only
+- [ ] Tile engine seems to wait on vblank on platform VDP, and runs insanely fast on rusty-vdp
+
 ## Testing
 - [ ] [hexload](hexload.md) untested on hardware
 - [ ] ymodem untested on hardware

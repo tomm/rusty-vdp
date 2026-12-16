@@ -22,7 +22,6 @@ pub use audio::HostAudio;
 pub use video::Frame;
 
 use std::collections::VecDeque;
-use std::io::{self, Write};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -59,15 +58,18 @@ pub struct HostHALConnector {
     /// Audio output: read samples from it to keep a playback buffer full.
     pub audio: HostAudio,
     /// DBGSerial → VDP: bytes received on the debug serial port (Intel
-    /// HEX records for hexload). Its output is stdout.
+    /// HEX records for hexload). 
     pub dbg_serial_tx: Sender<u8>,
+    /// VDP -> DBGSerial (USB)
+    pub dbg_serial_rx: Receiver<u8>,
 }
 
 /// HAL running on the host operating system.
 pub struct HostHAL {
-    stdout: io::Stdout,
-    /// DBGSerial input.
+    /// DBGSerial input (from USB to ESP32)
     dbg_serial_rx: Receiver<u8>,
+    /// DBGSerial output (from ESP32 to USB)
+    dbg_serial_tx: Sender<u8>,
     /// VDPSerial, keyboard and mouse input, merged in arrival order.
     input_rx: Receiver<Input>,
     /// VDPSerial bytes that arrived while only keys and the mouse were
@@ -94,7 +96,8 @@ impl HostHAL {
         let (keyboard_tx, keyboard_rx) = crossbeam_channel::unbounded();
         let (mouse_report_tx, mouse_report_rx) = crossbeam_channel::unbounded();
         let (mouse_tx, mouse_rx) = crossbeam_channel::unbounded();
-        let (dbg_serial_tx, dbg_serial_rx) = crossbeam_channel::unbounded();
+        let (dbg_serial_usb_tx, dbg_serial_esp32_rx) = crossbeam_channel::unbounded();
+        let (dbg_serial_esp32_tx, dbg_serial_usb_rx) = crossbeam_channel::unbounded();
         let (video, frame_rx) = video::Video::start();
         let audio = HostAudio::default();
         // One forwarder per source keeps the connector's plain channels
@@ -113,11 +116,12 @@ impl HostHAL {
             mouse_tx: mouse_report_tx,
             mouse_rx,
             audio: audio.clone(),
-            dbg_serial_tx,
+            dbg_serial_tx: dbg_serial_usb_tx,
+            dbg_serial_rx: dbg_serial_usb_rx,
         };
         let hal = Self {
-            stdout: io::stdout(),
-            dbg_serial_rx,
+            dbg_serial_rx: dbg_serial_esp32_rx,
+            dbg_serial_tx: dbg_serial_esp32_tx,
             input_rx,
             held_serial: VecDeque::new(),
             vdp_serial_tx: vdp_tx,
@@ -140,11 +144,9 @@ impl Hal for HostHAL {
 
     /// DBGSerial goes to stdout.
     fn dbg_serial_write(&mut self, data: &[u8]) {
-        let mut out = self.stdout.lock();
-        // Debug output is best-effort, as on a real UART: a closed stdout
-        // must not bring the VDP down.
-        let _ = out.write_all(data);
-        let _ = out.flush();
+        for byte in data {
+            self.dbg_serial_tx.send(*byte).unwrap();
+        }
     }
 
     fn dbg_serial_read(&mut self, timeout: Duration) -> Option<u8> {
