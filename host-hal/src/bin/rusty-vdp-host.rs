@@ -4,13 +4,13 @@
 //! [`HostHALConnector`], plays MOS: the startup handshake, then the rest of
 //! platform MOS's boot output as recorded from the real MOS in
 //! flexe-agon-emulator. Checks the replies, reads the text back off the
-//! scanned-out frames, and times the frame rate. DBGSerial is stdout. Exits
-//! successfully if all is as agon-vdp would do it.
+//! scanned-out frames, and times the frame rate. DBGSerial is not read.
+//! Exits successfully if all is as agon-vdp would do it.
 
 #![forbid(unsafe_code)]
 
+use crossbeam_channel::Receiver;
 use std::process::ExitCode;
-use crossbeam_channel::{Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,7 @@ fn main() -> ExitCode {
     debug_log!(vdp, "DBGSerial OK\r\n");
     vdp.boot();
     let refresh_hz = vdp.mode().modeline.refresh_hz();
-    thread::spawn(move || vdp.serve());
+    thread::spawn(move || host_hal::serve(vdp));
 
     let mut ok = true;
 

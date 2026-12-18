@@ -2,6 +2,8 @@
 
 use agon_hal::AgonHAL;
 use agon_hal::mem::{CapsBuffer, MemRegion};
+#[cfg(feature = "startup_mode")]
+use rusty_vdp::video::VideoMode;
 use rusty_vdp::{RustyVdp, VERSION, debug_log};
 
 fn main() {
@@ -12,9 +14,26 @@ fn main() {
     memory_report(&mut vdp);
     #[cfg(feature = "bench-probe")]
     bench_probe(&mut vdp);
-    vdp.boot();
+    boot(&mut vdp);
 
     vdp.serve();
+}
+
+/// Boot in mode 0, or with the `startup_mode` feature, in the mode
+/// numbered by the `STARTUP_MODE` environment variable at build time.
+fn boot(vdp: &mut RustyVdp<AgonHAL>) {
+    #[cfg(feature = "startup_mode")]
+    {
+        const MODE: u8 = match u8::from_str_radix(env!("STARTUP_MODE"), 10) {
+            Ok(mode) => mode,
+            Err(_) => panic!("STARTUP_MODE must be set to a mode number, 0-255"),
+        };
+        match VideoMode::by_number(MODE, false) {
+            Some(mode) => return vdp.boot_in_mode(mode),
+            None => debug_log!(vdp, "STARTUP_MODE {MODE}: no such mode\r\n"),
+        }
+    }
+    vdp.boot();
 }
 
 /// Report heap regions and check where allocations land.
@@ -88,5 +107,9 @@ fn bench_probe(vdp: &mut RustyVdp<AgonHAL>) {
         .expect("bench thread")
         .join()
         .expect("bench thread panicked");
-    debug_log!(vdp, "BENCH-BEGIN\r\n{}BENCH-END\r\n", table.replace('\n', "\r\n"));
+    debug_log!(
+        vdp,
+        "BENCH-BEGIN\r\n{}BENCH-END\r\n",
+        table.replace('\n', "\r\n")
+    );
 }

@@ -60,6 +60,8 @@ pub const VDP_FLUSH_DRAWING_QUEUE: u8 = 0xCA;
 pub const VDP_PATTERN_LENGTH: u8 = 0xF2;
 pub const VDP_VDPVAR_SET: u8 = 0xF8;
 pub const VDP_VDPVAR_CLEAR: u8 = 0xF9;
+/// The debug status: a rusty-vdp extension, not in agon-vdp.
+pub const VDP_DEBUG: u8 = 0xFD;
 pub const VDP_CONSOLEMODE: u8 = 0xFE;
 pub const VDP_TERMINALMODE: u8 = 0xFF;
 

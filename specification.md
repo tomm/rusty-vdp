@@ -33,3 +33,10 @@ Codebase rules:
     moved to the nearest Agon level (0, 85, 170, 255) per channel, then shown as the
     16 are (the closest colour of the mode). `\e48;5;Nm` is read as `\e[48;5;Nm`.
     A 38 or 48 missing its values ends the SGR.
+- `VDU 23, 0, &FD, n` (not in agon-vdp, whose `VDU 23, 0` commands leave `&FA`–`&FD` unused) is for
+  debugging. With `n` = 0 it prints the debug status on screen and on DBGSerial: the uptime, memory
+  use (with MaxBlk, the largest block that could be allocated), and each task with its core,
+  priority, least free stack, state and share of a core's time since the last debug status
+  (`Hal::debug_status`). On the Agon that is the ESP32's DRAM, IRAM and PSRAM heaps and
+  FreeRTOS's tasks; on the host, the process's memory and threads, from Linux's `/proc`. Other `n`
+  do nothing, kept for more debug commands.

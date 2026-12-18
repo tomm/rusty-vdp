@@ -610,6 +610,7 @@ impl<H: Hal> RustyVdp<H> {
         };
         let running = std::mem::replace(&mut self.running_calls, true);
         loop {
+            self.hal.poll_reset();
             if let Some(c) = self.input.as_mut().and_then(BufferStream::read) {
                 self.vdu_command(c);
                 continue;

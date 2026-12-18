@@ -22,6 +22,23 @@ const PS2_RESET: u8 = 0xFF;
 const PS2_SET_LEDS: u8 = 0xED;
 const PS2_SET_TYPEMATIC: u8 = 0xF3;
 
+/// Set 2 scan codes of Caps Lock, Scroll Lock and left Ctrl.
+const SCANCODE_CAPS_LOCK: u16 = 0x58;
+const SCANCODE_SCROLL_LOCK: u16 = 0x7E;
+const SCANCODE_LEFT_CTRL: u16 = 0x14;
+
+/// The key as the `capslock_as_lctrl` and `scrlock_as_capslock` features
+/// remap it: each by the key pressed, so with both, Scroll Lock is Caps
+/// Lock and Caps Lock is left Ctrl.
+fn remap_key(mut ev: KeyEvent) -> KeyEvent {
+    ev.scancode = match ev.scancode {
+        SCANCODE_CAPS_LOCK if cfg!(feature = "capslock_as_lctrl") => SCANCODE_LEFT_CTRL,
+        SCANCODE_SCROLL_LOCK if cfg!(feature = "scrlock_as_capslock") => SCANCODE_CAPS_LOCK,
+        other => other,
+    };
+    ev
+}
+
 /// Why a command to the keyboard failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandError {
@@ -46,8 +63,18 @@ pub struct Keyboard {
     replies: VecDeque<u8>,
     /// Frames lost to a full ring and not yet reported.
     unreported_overruns: u32,
-    /// Whether the keyboard answered its reset.
+    /// Whether a keyboard is thought to be plugged in: it answered its
+    /// reset, or has since announced itself; cleared when one stops
+    /// clocking in commands (unplugged).
     pub present: bool,
+    /// The LEDs and typematic repeat last asked for, to give a keyboard
+    /// plugged in later.
+    state: Option<KeyboardState>,
+    /// While resetting, the self test result is the reply awaited; at
+    /// other times a keyboard sends one only when it powers up.
+    resetting: bool,
+    /// A keyboard was plugged in and has not yet been given `state`.
+    plugged_in: bool,
 }
 
 impl Keyboard {
@@ -64,6 +91,9 @@ impl Keyboard {
             replies: VecDeque::new(),
             unreported_overruns: 0,
             present: false,
+            state: None,
+            resetting: false,
+            plugged_in: false,
         };
         // As agon-vdp: give the keyboard time to power up, then try a few
         // times, reporting each failure.
@@ -98,9 +128,16 @@ impl Keyboard {
     /// Take received frames from the ULP's ring.
     pub fn poll(&mut self) {
         let (decoder, events, replies) = (&mut self.decoder, &mut self.events, &mut self.replies);
+        let (resetting, plugged_in) = (self.resetting, &mut self.plugged_in);
         let lost = self.port.poll(|byte| {
             if let Some(ev) = decoder.feed(byte) {
-                events.push_back(ev);
+                events.push_back(remap_key(ev));
+            } else if byte == PS2_BAT_OK && !resetting {
+                // A keyboard powering up passes its self test and says so
+                // unasked: one has just been plugged in. It starts in scan
+                // code set 2 with its own defaults, so it works at once,
+                // but needs telling the LEDs and repeat.
+                *plugged_in = true;
             } else if matches!(byte, PS2_ACK | PS2_BAT_OK | 0xFC | 0xFE) {
                 replies.push_back(byte);
             }
@@ -110,6 +147,22 @@ impl Keyboard {
         if lost > 0 {
             self.unreported_overruns += lost;
             self.decoder = Ps2Decoder::new();
+        }
+    }
+
+    /// If a keyboard has been plugged in since the last call, give it the
+    /// LEDs and repeat last asked for. `log` receives a line on it, for
+    /// DBGSerial.
+    pub fn check_plugged_in(&mut self, mut log: impl FnMut(&str)) {
+        if !std::mem::take(&mut self.plugged_in) {
+            return;
+        }
+        self.present = true;
+        log("PS/2 keyboard plugged in\r\n");
+        if let Some(state) = self.state
+            && let Err(e) = self.set_state(&state)
+        {
+            log(&format!("PS/2 keyboard: set state failed: {e:?}\r\n"));
         }
     }
 
@@ -155,17 +208,48 @@ impl Keyboard {
 
     /// Reset the keyboard and wait for it to pass its self test.
     fn reset(&mut self) -> Result<(), CommandError> {
-        self.command(PS2_RESET)?;
-        match self.reply(BAT_TIMEOUT) {
-            Some(PS2_BAT_OK) => Ok(()),
-            other => Err(CommandError::SelfTest(other)),
-        }
+        self.resetting = true;
+        let result = self
+            .command(PS2_RESET)
+            .and_then(|()| match self.reply(BAT_TIMEOUT) {
+                Some(PS2_BAT_OK) => Ok(()),
+                other => Err(CommandError::SelfTest(other)),
+            });
+        self.resetting = false;
+        // A keyboard that powered up during the reset is set up by it.
+        self.plugged_in = false;
+        result
     }
 
-    /// Set the LEDs and typematic repeat.
+    /// Set the LEDs and typematic repeat, remembering them for a keyboard
+    /// plugged in later. Without a keyboard nothing is sent.
     pub fn set_state(&mut self, state: &KeyboardState) -> Result<(), CommandError> {
+        self.state = Some(*state);
+        if !self.present {
+            return Ok(());
+        }
+        let result = self.send_state(state);
+        // No clock: the keyboard has been unplugged. Stop sending to it
+        // (each byte would wait out the ULP's timeout) until one is
+        // plugged in again.
+        if result == Err(CommandError::Send(SendError::NoClock)) {
+            self.present = false;
+        }
+        result
+    }
+
+    fn send_state(&mut self, state: &KeyboardState) -> Result<(), CommandError> {
+        // The LEDs follow the keys: caps lock on Scroll Lock's, and none on
+        // a Caps Lock that is Ctrl.
+        let mut leds = state.leds;
+        if cfg!(feature = "scrlock_as_capslock") {
+            leds.scroll = leds.caps;
+        }
+        if cfg!(feature = "capslock_as_lctrl") {
+            leds.caps = false;
+        }
         self.command(PS2_SET_LEDS)?;
-        self.command(state.leds.ps2_bits())?;
+        self.command(leds.ps2_bits())?;
         self.command(PS2_SET_TYPEMATIC)?;
         self.command(state.ps2_typematic())
     }

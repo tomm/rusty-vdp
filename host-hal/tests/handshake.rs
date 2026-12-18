@@ -13,8 +13,8 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// Start a booted VDP thread; return MOS's side of it.
 fn start_vdp() -> HostHALConnector {
     let (hal, mos) = HostHAL::with_connector();
-    let mut vdp = RustyVdp::with_hal(hal);
-    thread::spawn(move || vdp.run());
+    let vdp = RustyVdp::with_hal(hal);
+    thread::spawn(move || host_hal::run(vdp));
     mos
 }
 

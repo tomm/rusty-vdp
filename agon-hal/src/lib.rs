@@ -1,6 +1,7 @@
 //! Agon HAL for rusty-vdp, built on ESP-IDF with Rust std.
 
 pub mod audio;
+mod debug;
 mod gpio;
 mod i2s;
 pub mod keyboard;
@@ -78,6 +79,8 @@ pub struct AgonHAL {
     ota: ota::Ota,
     /// Audio output: I2S0 into the DAC on GPIO25.
     audio: audio::Audio,
+    /// Task run times at the last debug status.
+    debug: debug::DebugCounters,
 }
 
 impl Hal for AgonHAL {
@@ -154,6 +157,7 @@ impl Hal for AgonHAL {
             zdi: zdi::Zdi::default(),
             ota: ota::Ota::new(),
             audio,
+            debug: debug::DebugCounters::default(),
             dbg_serial,
             vdp_serial,
             video,
@@ -169,18 +173,26 @@ impl Hal for AgonHAL {
     }
 
     fn dbg_serial_read(&mut self, timeout: Duration) -> Option<u8> {
-        // A FreeRTOS tick at least, unless just looking: the read returns
-        // as soon as a byte is there.
+        // The read returns as soon as a byte is there. A wait of n ticks
+        // ends at the nth tick interrupt, so the first may be any time up
+        // to a tick (10ms) away: wait a tick at a time until the timeout
+        // has passed. Hexload waits 5ms a byte, which as one tick could
+        // end before the next byte's 87us, reading it as missing.
         let mut b = [0];
-        let ticks = if timeout.is_zero() {
-            0
-        } else {
-            TickType::from(timeout).ticks().max(1)
-        };
-        match self.dbg_serial.read(&mut b, ticks) {
-            Ok(1) => Some(b[0]),
-            _ => None,
+        let deadline = Instant::now() + timeout;
+        loop {
+            let ticks = if timeout.is_zero() { 0 } else { 1 };
+            if let Ok(1) = self.dbg_serial.read(&mut b, ticks) {
+                return Some(b[0]);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
         }
+    }
+
+    fn debug_status(&mut self) -> Option<rusty_vdp::debug_status::DebugStatus> {
+        Some(self.debug.status())
     }
 
     fn serial_ready(&self) -> bool {
@@ -252,9 +264,7 @@ impl Hal for AgonHAL {
     }
 
     fn keyboard_set_state(&mut self, state: &KeyboardState) {
-        if self.keyboard.present
-            && let Err(e) = self.keyboard.set_state(state)
-        {
+        if let Err(e) = self.keyboard.set_state(state) {
             let msg = format!("PS/2 keyboard: set state failed: {e:?}\r\n");
             write_all(&self.dbg_serial, msg.as_bytes());
         }
@@ -321,20 +331,27 @@ impl Hal for AgonHAL {
         }
     }
 
+    // These write flash, which stops the cache (and PSRAM): the video
+    // interrupt is kept off what may be in PSRAM meanwhile.
+
     fn firmware_begin(&mut self) -> Result<(), i32> {
-        self.ota.begin()
+        let ota = &mut self.ota;
+        self.video.flash_op(|| ota.begin())
     }
 
     fn firmware_write(&mut self, data: &[u8]) -> Result<(), i32> {
-        self.ota.write(data)
+        let ota = &mut self.ota;
+        self.video.flash_op(|| ota.write(data))
     }
 
     fn firmware_activate(&mut self) -> Result<(), i32> {
-        self.ota.activate()
+        let ota = &mut self.ota;
+        self.video.flash_op(|| ota.activate())
     }
 
     fn firmware_switch(&mut self) -> Result<(), i32> {
-        self.ota.switch()
+        let ota = &mut self.ota;
+        self.video.flash_op(|| ota.switch())
     }
 
     fn restart(&mut self) {
@@ -479,6 +496,9 @@ fn write_all(uart: &UartDriver<'_>, data: &[u8]) {
 impl AgonHAL {
     /// Report on DBGSerial what has gone wrong in the background.
     fn log_problems(&mut self) {
+        let dbg_serial = &self.dbg_serial;
+        self.keyboard
+            .check_plugged_in(|msg| write_all(dbg_serial, msg.as_bytes()));
         let lost = self.keyboard.take_overruns();
         if lost > 0 {
             let msg = format!("PS/2 keyboard: {lost} bytes lost, VDP too busy to read them\r\n");

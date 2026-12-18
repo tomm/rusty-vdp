@@ -140,6 +140,30 @@ fn double_buffered_mode_shows_drawing_after_a_swap() {
     assert_eq!(frame.pixel(5, 5), [0xff, 0xff, 0xff]);
 }
 
+/// Platform VDP's switchBuffer waits for VSYNC in every mode, and programs
+/// (such as the tile engine demos) rely on it for timing.
+#[test]
+fn swap_waits_for_vblank_in_single_and_double_buffered_modes() {
+    for mode in [8u8, 136] {
+        let (mut vdp, mos) = new_vdp();
+        vdp.boot();
+        vdp.write_vdu(&[22, mode]);
+        fresh_frame(&mos.frame_rx);
+        let frames = 30;
+        let start = Instant::now();
+        for _ in 0..frames {
+            vdp.write_vdu(&[23, 0, 0xC3]);
+            while mos.frame_rx.try_recv().is_ok() {}
+        }
+        let elapsed = start.elapsed();
+        // 60Hz: 30 frames take about 500ms.
+        assert!(
+            elapsed >= Duration::from_millis(400) && elapsed < Duration::from_millis(1500),
+            "mode {mode}: {frames} swaps took {elapsed:?}"
+        );
+    }
+}
+
 #[test]
 fn palette_bands_and_hardware_sprites_scanned_out() {
     use rusty_vdp::buffers::BlockData;

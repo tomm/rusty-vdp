@@ -2,3 +2,4 @@ target/
 flexe-agon-emulator
 agon-vdp
 __pycache__/
+agon-tools/vdpbench.bin

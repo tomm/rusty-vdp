@@ -14,8 +14,8 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// A VDP that has completed the handshake with "MOS".
 fn start_vdp() -> HostHALConnector {
     let (hal, mos) = HostHAL::with_connector();
-    let mut vdp = RustyVdp::with_hal(hal);
-    thread::spawn(move || vdp.run());
+    let vdp = RustyVdp::with_hal(hal);
+    thread::spawn(move || host_hal::run(vdp));
     send(&mos, &[23, 0, 0x80, 1]);
     receive(&mos.vdp_serial_rx, 3 + 10); // GP and mode packets
     mos

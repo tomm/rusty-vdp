@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "esp32-ulp"
-version = "2.16.0-rev2"
+version = "2.16.0-rev3"
 
 [[package]]
 name = "fastrand"
@@ -1130,7 +1130,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty-vdp"
-version = "2.16.0-rev2"
+version = "2.16.0-rev3"
 
 [[package]]
 name = "same-file"

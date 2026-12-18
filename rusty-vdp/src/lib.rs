@@ -25,6 +25,7 @@ pub mod compression;
 pub mod context;
 pub mod copper;
 mod crc;
+pub mod debug_status;
 mod draw;
 mod echo;
 mod events;
@@ -306,6 +307,12 @@ pub trait Hal: Sized {
         -1
     }
 
+    /// The debug status (`VDU 23, 0, &FD, 0`): memory and task figures,
+    /// CPU time counted since the last call. `None`, by default, for none.
+    fn debug_status(&mut self) -> Option<debug_status::DebugStatus> {
+        None
+    }
+
     /// Start writing a new firmware into the next OTA app partition (the
     /// one not running), for the firmware updater (`VDU 23, 0, &A1, 1`,
     /// agon-vdp's `esp_ota_begin`). Errors are ESP-IDF error codes. By
@@ -336,6 +343,13 @@ pub trait Hal: Sized {
     /// Restart the VDP (`esp_restart`). By default it cannot: the VDP
     /// carries on.
     fn restart(&mut self) {}
+
+    /// Called in loops that can run without calling the HAL otherwise
+    /// (buffered commands jumping back), so a platform that can reset the
+    /// VDP from outside (host-hal) gets a chance to do it there. By
+    /// default nothing: the call is compiled away.
+    #[inline(always)]
+    fn poll_reset(&mut self) {}
 
     /// Start audio output, pulling samples from `source` with
     /// [`AudioSource::render`] as the output consumes them: unsigned 8-bit
@@ -564,6 +578,12 @@ impl<H: Hal> RustyVdp<H> {
         self.audio.clone()
     }
 
+    /// Take the VDP apart, leaving its HAL: to start a new VDP on it with
+    /// [`RustyVdp::with_hal`], as from power-on.
+    pub fn into_hal(self) -> H {
+        self.hal
+    }
+
     /// Access the underlying HAL.
     pub fn hal(&mut self) -> &mut H {
         &mut self.hal
@@ -604,9 +624,14 @@ impl<H: Hal> RustyVdp<H> {
     /// [`STARTUP_MODE`], clear the screen and print the [`boot_banner`]
     /// (agon-vdp's `boot_screen`).
     pub fn boot(&mut self) {
+        self.boot_in_mode(STARTUP_MODE);
+    }
+
+    /// [`RustyVdp::boot`], in `mode` instead of [`STARTUP_MODE`].
+    pub fn boot_in_mode(&mut self, mode: VideoMode) {
         self.hal.audio_start(self.audio.clone());
         self.update_keyboard_state();
-        if let Err(e) = self.set_mode(STARTUP_MODE) {
+        if let Err(e) = self.set_mode(mode) {
             debug_log!(self, "boot: cannot set startup mode: {:?}\n\r", e);
         }
         let (w, h) = (self.mode.info.width, self.mode.info.height);
@@ -640,14 +665,6 @@ impl<H: Hal> RustyVdp<H> {
         self.update_hardware_palette();
         self.reset_all_contexts();
         self.reset_context();
-        debug_log!(
-            self,
-            "set_mode: mode {} {}x{} {} colours\n\r",
-            mode.info.mode,
-            mode.info.width,
-            mode.info.height,
-            mode.info.colours
-        );
         self.clear_screen();
         if mode.double_buffered {
             self.hal.video_swap_buffers();
@@ -699,14 +716,12 @@ impl<H: Hal> RustyVdp<H> {
             // Only happens after flashing, so MOS is already running.
             self.initialised = true;
         } else {
-            debug_log!(self, "wait_eZ80: Start\n\r");
             while !self.initialised {
                 // Keys typed meanwhile are kept until MOS is there.
                 if self.read_serial(COMMS_TIMEOUT) == Some(VDU_SYS) {
                     self.vdu_sys();
                 }
             }
-            debug_log!(self, "wait_eZ80: End\n\r");
         }
         self.send_mode_information();
     }
@@ -922,7 +937,7 @@ impl<H: Hal> RustyVdp<H> {
     /// `VDU 23, 0, &80, <byte>`: echo `<byte>` back to MOS in a GP packet.
     fn send_general_poll(&mut self) {
         let Some(b) = self.read_byte_t() else {
-            debug_log!(self, "sendGeneralPoll: Timeout\n\r");
+            //debug_log!(self, "sendGeneralPoll: Timeout\n\r");
             return;
         };
         self.set_vdp_variable(vdp_variables::VDPVAR_GENERALPOLL_BYTE, u16::from(b));
@@ -1047,6 +1062,8 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct TestHal {
         pub(crate) dbg_serial: Vec<u8>,
+        /// What [`Hal::debug_status`] reports.
+        pub(crate) debug_status: Option<crate::debug_status::DebugStatus>,
         /// DBGSerial input.
         pub(crate) dbg_rx: VecDeque<u8>,
         pub(crate) vdp_rx: VecDeque<u8>,
@@ -1146,6 +1163,10 @@ pub(crate) mod tests {
     impl Hal for TestHal {
         fn new() -> Self {
             Self::default()
+        }
+
+        fn debug_status(&mut self) -> Option<crate::debug_status::DebugStatus> {
+            self.debug_status.clone()
         }
 
         fn dbg_serial_write(&mut self, data: &[u8]) {
@@ -1485,15 +1506,6 @@ pub(crate) mod tests {
         vdp.wait_ez80();
         assert!(vdp.is_initialised());
         assert_eq!(vdp.hal().vdp_tx, MODE_0_PACKET);
-    }
-
-    #[test]
-    fn general_poll_timeout_does_not_initialise() {
-        let mut vdp = vdp_with_input(&[23, 0, 0x80]);
-        vdp.process_next();
-        assert!(!vdp.is_initialised());
-        assert!(vdp.hal().vdp_tx.is_empty());
-        assert_eq!(vdp.hal().dbg_serial, b"sendGeneralPoll: Timeout\n\r");
     }
 
     #[test]

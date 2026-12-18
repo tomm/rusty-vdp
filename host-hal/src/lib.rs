@@ -1,8 +1,10 @@
 //! Host HAL for rusty-vdp: runs the VDP core as a normal program on the
 //! development machine.
 //!
-//! - DBGSerial is stdout, and [`HostHALConnector::dbg_serial_tx`] for
-//!   what it receives.
+//! - DBGSerial is a pair of channels: [`HostHALConnector::dbg_serial_rx`]
+//!   for what the VDP sends (its debug log), and
+//!   [`HostHALConnector::dbg_serial_tx`] for what it receives. Nothing is
+//!   written to stdout or stderr.
 //! - Everything else connects to the code that created the HAL through a
 //!   [`HostHALConnector`], returned with the HAL when it is created
 //!   ([`HostHAL::with_connector`]). VDPSerial is a pair of mpsc channels;
@@ -12,26 +14,31 @@
 //!   mouse is always connected: it takes [`MouseReport`]s and reports the
 //!   [`MouseCommand`]s the VDP gives it; audio is pulled by the connector
 //!   a buffer at a time ([`HostAudio`]).
+//! - [`HostHALConnector::reset_vdp`] starts the VDP again as from
+//!   power-on, as the Agon's reset button does, when it is run by
+//!   [`serve`] or [`run`].
 
 #![forbid(unsafe_code)]
 
 mod audio;
+mod debug;
 mod video;
 
 pub use audio::HostAudio;
 pub use video::Frame;
 
+use crossbeam_channel::{Receiver, Sender};
 use std::collections::VecDeque;
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use std::panic::{self, AssertUnwindSafe};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusty_vdp::Hal;
 use rusty_vdp::audio::AudioSource;
 use rusty_vdp::keyboard::Input;
 pub use rusty_vdp::keyboard::{KeyEvent, KeyboardState, Leds};
 pub use rusty_vdp::mouse::{MouseCommand, MouseReport};
 use rusty_vdp::video::{HwSprite, PaletteBand, Rgb222, VideoError, VideoMode};
+use rusty_vdp::{Hal, RustyVdp};
 
 /// The host side of a [`HostHAL`]: what the VDP's hardware is wired to.
 ///
@@ -58,10 +65,65 @@ pub struct HostHALConnector {
     /// Audio output: read samples from it to keep a playback buffer full.
     pub audio: HostAudio,
     /// DBGSerial → VDP: bytes received on the debug serial port (Intel
-    /// HEX records for hexload). 
+    /// HEX records for hexload).
     pub dbg_serial_tx: Sender<u8>,
-    /// VDP -> DBGSerial (USB)
+    /// VDP → DBGSerial: bytes the VDP sends on the debug serial port (its
+    /// debug log). They queue until read; drop it to discard them.
     pub dbg_serial_rx: Receiver<u8>,
+    /// Asks the VDP to reset.
+    reset_tx: Sender<()>,
+    /// Told when the VDP has taken a reset.
+    reset_done_rx: Receiver<()>,
+}
+
+impl HostHALConnector {
+    /// Reset the VDP to its state at power-on, as the Agon's reset
+    /// button does: whatever it is doing is abandoned, and it boots again
+    /// ([`RustyVdp::boot`]) and waits for MOS's handshake. Input the VDP
+    /// has not read yet (VDPSerial, keys, mouse, DBGSerial) is discarded,
+    /// and so is what the old VDP sent to MOS that is still unread in
+    /// [`HostHALConnector::vdp_serial_rx`]: MOS is reset with it. What is
+    /// sent once this returns true goes to the new VDP.
+    ///
+    /// The VDP must be run by [`serve`] or [`run`]. Returns false if it
+    /// has not taken the reset within `timeout` (it is not running, or is
+    /// busy without calling the HAL): the reset then happens when it
+    /// next can.
+    pub fn reset_vdp(&self, timeout: Duration) -> bool {
+        // From a reset that timed out, taken since.
+        while self.reset_done_rx.try_recv().is_ok() {}
+        // A full channel already holds a reset request.
+        let _ = self.reset_tx.try_send(());
+        if self.reset_done_rx.recv_timeout(timeout).is_err() {
+            return false;
+        }
+        while self.vdp_serial_rx.try_recv().is_ok() {}
+        true
+    }
+}
+
+/// The panic payload that unwinds the VDP's thread to [`serve`] on a
+/// reset.
+struct Reset;
+
+/// Run the VDP as [`RustyVdp::serve`] does, starting it again from
+/// power-on whenever it resets ([`HostHALConnector::reset_vdp`], or a
+/// [`Hal::restart`] by the VDP itself). Any other panic carries on.
+pub fn serve(mut vdp: RustyVdp<HostHAL>) -> ! {
+    loop {
+        let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| vdp.serve()));
+        if !payload.is::<Reset>() {
+            panic::resume_unwind(payload);
+        }
+        vdp = RustyVdp::with_hal(vdp.into_hal());
+        vdp.boot();
+    }
+}
+
+/// [`RustyVdp::boot`], then [`serve`]: [`RustyVdp::run`] with resets.
+pub fn run(mut vdp: RustyVdp<HostHAL>) -> ! {
+    vdp.boot();
+    serve(vdp)
 }
 
 /// HAL running on the host operating system.
@@ -83,6 +145,60 @@ pub struct HostHAL {
     mouse_enabled: bool,
     video: video::Video,
     audio: HostAudio,
+    /// Thread CPU times at the last debug status.
+    debug: debug::DebugCounters,
+    /// Reset requests from the connector. The HAL holds a sender too, so
+    /// it never disconnects.
+    reset_rx: Receiver<()>,
+    _reset_tx: Sender<()>,
+    reset_done_tx: Sender<()>,
+}
+
+/// What waiting on a channel or a reset request gave.
+enum Wait<T> {
+    Got(T),
+    Timeout,
+    Reset,
+}
+
+/// Wait at most `timeout` for something from `rx`, or a reset request.
+/// Once `rx` is disconnected, only a reset request can come.
+fn wait<T>(rx: &Receiver<T>, reset_rx: &Receiver<()>, timeout: Duration) -> Wait<T> {
+    crossbeam_channel::select! {
+        recv(rx) -> m => match m {
+            Ok(x) => Wait::Got(x),
+            Err(_) => match reset_rx.recv_timeout(timeout) {
+                Ok(()) => Wait::Reset,
+                Err(_) => Wait::Timeout,
+            },
+        },
+        recv(reset_rx) -> _ => Wait::Reset,
+        default(timeout) => Wait::Timeout,
+    }
+}
+
+impl HostHAL {
+    /// Reset, if the connector has asked to.
+    fn check_reset(&mut self) {
+        if self.reset_rx.try_recv().is_ok() {
+            self.reset();
+        }
+    }
+
+    /// Discard the input not read yet and the HAL's own state, and unwind
+    /// the VDP's thread to [`serve`], which starts a new VDP on this HAL.
+    /// The video and audio threads carry on: booting sets them up again.
+    fn reset(&mut self) -> ! {
+        self.held_serial.clear();
+        while self.input_rx.try_recv().is_ok() {}
+        while self.dbg_serial_rx.try_recv().is_ok() {}
+        while self.reset_rx.try_recv().is_ok() {}
+        self.mouse_enabled = false;
+        self.debug = debug::DebugCounters::default();
+        let _ = self.reset_done_tx.try_send(());
+        // Not `panic!`: no panic message, the hook is not run.
+        panic::resume_unwind(Box::new(Reset))
+    }
 }
 
 impl HostHAL {
@@ -99,6 +215,8 @@ impl HostHAL {
         let (dbg_serial_usb_tx, dbg_serial_esp32_rx) = crossbeam_channel::unbounded();
         let (dbg_serial_esp32_tx, dbg_serial_usb_rx) = crossbeam_channel::unbounded();
         let (video, frame_rx) = video::Video::start();
+        let (reset_tx, reset_rx) = crossbeam_channel::bounded(1);
+        let (reset_done_tx, reset_done_rx) = crossbeam_channel::bounded(1);
         let audio = HostAudio::default();
         // One forwarder per source keeps the connector's plain channels
         // while letting the VDP wait on both at once. They end when the
@@ -118,6 +236,8 @@ impl HostHAL {
             audio: audio.clone(),
             dbg_serial_tx: dbg_serial_usb_tx,
             dbg_serial_rx: dbg_serial_usb_rx,
+            reset_tx: reset_tx.clone(),
+            reset_done_rx,
         };
         let hal = Self {
             dbg_serial_rx: dbg_serial_esp32_rx,
@@ -130,6 +250,10 @@ impl HostHAL {
             mouse_enabled: false,
             video,
             audio,
+            debug: debug::DebugCounters::default(),
+            reset_rx,
+            _reset_tx: reset_tx,
+            reset_done_tx,
         };
         (hal, connector)
     }
@@ -142,39 +266,41 @@ impl Hal for HostHAL {
         Self::with_connector().0
     }
 
-    /// DBGSerial goes to stdout.
-    fn dbg_serial_write(&mut self, data: &[u8]) {
-        for byte in data {
-            self.dbg_serial_tx.send(*byte).unwrap();
-        }
+    fn debug_status(&mut self) -> Option<rusty_vdp::debug_status::DebugStatus> {
+        Some(self.debug.status())
     }
 
-    fn dbg_serial_read(&mut self, timeout: Duration) -> Option<u8> {
-        match self.dbg_serial_rx.recv_timeout(timeout) {
-            Ok(b) => Some(b),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => {
-                thread::sleep(timeout);
-                None
+    /// DBGSerial goes to [`HostHALConnector::dbg_serial_rx`]; with no one
+    /// listening it is discarded, like an unplugged cable.
+    fn dbg_serial_write(&mut self, data: &[u8]) {
+        for byte in data {
+            if self.dbg_serial_tx.send(*byte).is_err() {
+                return;
             }
         }
     }
 
+    fn dbg_serial_read(&mut self, timeout: Duration) -> Option<u8> {
+        match wait(&self.dbg_serial_rx, &self.reset_rx, timeout) {
+            Wait::Got(b) => Some(b),
+            Wait::Timeout => None,
+            Wait::Reset => self.reset(),
+        }
+    }
+
     fn read_input(&mut self, timeout: Duration) -> Option<Input> {
+        self.check_reset();
         if let Some(b) = self.held_serial.pop_front() {
             return Some(Input::Serial(b));
         }
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            match self.input_rx.recv_timeout(left) {
-                Ok(Input::Mouse(_)) if !self.mouse_enabled => {}
-                Ok(input) => return Some(input),
-                Err(RecvTimeoutError::Timeout) => return None,
-                Err(RecvTimeoutError::Disconnected) => {
-                    thread::sleep(left);
-                    return None;
-                }
+            match wait(&self.input_rx, &self.reset_rx, left) {
+                Wait::Got(Input::Mouse(_)) if !self.mouse_enabled => {}
+                Wait::Got(input) => return Some(input),
+                Wait::Timeout => return None,
+                Wait::Reset => self.reset(),
             }
         }
     }
@@ -183,17 +309,24 @@ impl Hal for HostHAL {
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            match self.input_rx.recv_timeout(left) {
-                Ok(Input::Serial(b)) => self.held_serial.push_back(b),
-                Ok(Input::Mouse(_)) if !self.mouse_enabled => {}
-                Ok(input) => return Some(input),
-                Err(RecvTimeoutError::Timeout) => return None,
-                Err(RecvTimeoutError::Disconnected) => {
-                    thread::sleep(left);
-                    return None;
-                }
+            match wait(&self.input_rx, &self.reset_rx, left) {
+                Wait::Got(Input::Serial(b)) => self.held_serial.push_back(b),
+                Wait::Got(Input::Mouse(_)) if !self.mouse_enabled => {}
+                Wait::Got(input) => return Some(input),
+                Wait::Timeout => return None,
+                Wait::Reset => self.reset(),
             }
         }
+    }
+
+    /// Restart the VDP as from power-on, as [`HostHALConnector::reset_vdp`]
+    /// does (when it is run by [`serve`]).
+    fn restart(&mut self) {
+        self.reset();
+    }
+
+    fn poll_reset(&mut self) {
+        self.check_reset();
     }
 
     fn mouse_command(&mut self, command: MouseCommand) -> bool {
@@ -207,6 +340,7 @@ impl Hal for HostHAL {
     }
 
     fn vdp_serial_write(&mut self, data: &[u8]) {
+        self.check_reset();
         for &b in data {
             // Discarded if nobody is listening on the MOS side.
             let _ = self.vdp_serial_tx.send(b);
@@ -253,10 +387,12 @@ impl Hal for HostHAL {
     }
 
     fn video_swap_buffers(&mut self) {
+        self.check_reset();
         self.video.swap_buffers();
     }
 
     fn video_write_span(&mut self, x: u16, y: u16, pixels: &[u8]) {
+        self.check_reset();
         self.video.write_span(x, y, pixels);
     }
 
@@ -265,14 +401,17 @@ impl Hal for HostHAL {
     }
 
     fn video_fill_rect(&mut self, x: u16, y: u16, w: u16, h: u16, pixel: u8) {
+        self.check_reset();
         self.video.fill_rect(x, y, w, h, pixel);
     }
 
     fn video_xor_rect(&mut self, x: u16, y: u16, w: u16, h: u16, pixel: u8) {
+        self.check_reset();
         self.video.xor_rect(x, y, w, h, pixel);
     }
 
     fn video_copy_rect(&mut self, sx: u16, sy: u16, w: u16, h: u16, dx: u16, dy: u16) {
+        self.check_reset();
         self.video.copy_rect(sx, sy, w, h, dx, dy);
     }
 }

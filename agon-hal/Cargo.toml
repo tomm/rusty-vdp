@@ -18,6 +18,13 @@ log-graphics = ["rusty-vdp/log-graphics"]
 # At start-up, run vdpbench's tests on the VDP (rusty-vdp's bench.rs)
 # and print the results on DBGSerial, then carry on as usual.
 bench-probe = ["rusty-vdp/bench"]
+# Start up in mode STARTUP_MODE (an environment variable at build time,
+# e.g. STARTUP_MODE=3) instead of mode 0.
+startup_mode = []
+# Caps Lock as another left Ctrl; its LED stays off.
+capslock_as_lctrl = []
+# Scroll Lock as Caps Lock, with Scroll Lock's LED showing caps lock.
+scrlock_as_capslock = []
 
 [dependencies]
 rusty-vdp = { path = "../rusty-vdp" }

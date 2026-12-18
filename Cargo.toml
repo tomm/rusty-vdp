@@ -9,7 +9,7 @@ members = ["rusty-vdp", "host-hal", "esp32-ulp"]
 exclude = ["agon-hal", "agon-vdp", "flexe-agon-emulator"]
 
 [workspace.package]
-version = "2.16.0-rev2"
+version = "2.16.0-rev3"
 edition = "2024"
 
 # Host scanout converts a whole frame to RGB888 at the mode's refresh rate:

@@ -8,15 +8,16 @@
 //! access internal DRAM, never PSRAM (or IRAM). [`CapsBuffer`] allocates
 //! from an explicitly chosen region.
 
+use core::alloc::Layout;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
-use core::{fmt, mem, slice};
+use core::{fmt, mem, ptr, slice};
 
 use esp_idf_svc::sys::{
     MALLOC_CAP_8BIT, MALLOC_CAP_DMA, MALLOC_CAP_INTERNAL, MALLOC_CAP_SPIRAM,
     heap_caps_aligned_calloc, heap_caps_free, heap_caps_get_free_size,
-    heap_caps_get_largest_free_block,
+    heap_caps_get_largest_free_block, heap_caps_get_minimum_free_size, heap_caps_get_total_size,
 };
 
 /// Where an allocation is placed.
@@ -48,6 +49,16 @@ impl MemRegion {
     /// Largest single block that could currently be allocated in this region.
     pub fn largest_free_block(self) -> usize {
         unsafe { heap_caps_get_largest_free_block(self.caps()) }
+    }
+
+    /// The fewest bytes free in this region since boot.
+    pub fn min_free_bytes(self) -> usize {
+        unsafe { heap_caps_get_minimum_free_size(self.caps()) }
+    }
+
+    /// Bytes in this region's heaps, free or not.
+    pub fn total_bytes(self) -> usize {
+        unsafe { heap_caps_get_total_size(self.caps()) }
     }
 
     /// The region `ptr` points into, if it is heap/static data memory.
@@ -179,5 +190,115 @@ impl<T: Zeroable + fmt::Debug> fmt::Debug for CapsBuffer<T> {
             .field("ptr", &self.ptr)
             .field("len", &self.len)
             .finish()
+    }
+}
+
+/// A `Box` in internal DRAM. For what an IRAM interrupt handler reads
+/// (`ESP_INTR_FLAG_IRAM`): it runs while flash operations have the cache
+/// off, when PSRAM cannot be read either, and a plain `Box` may be in
+/// PSRAM (above `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` bytes, or whenever
+/// internal RAM runs short).
+pub struct InternalBox<T: ?Sized> {
+    ptr: NonNull<T>,
+    _owns: PhantomData<T>,
+}
+
+// SAFETY: InternalBox uniquely owns its value, like Box<T>.
+unsafe impl<T: ?Sized + Send> Send for InternalBox<T> {}
+unsafe impl<T: ?Sized + Sync> Sync for InternalBox<T> {}
+
+/// Internal DRAM for `layout`, uninitialised; dangling (but aligned) if
+/// it is zero-sized. `None` if there is not enough.
+fn alloc_internal(layout: Layout) -> Option<NonNull<u8>> {
+    if layout.size() == 0 {
+        // An aligned address, never dereferenced.
+        return NonNull::new(ptr::without_provenance_mut(layout.align()));
+    }
+    // SAFETY: plain C allocation, of a power-of-two alignment.
+    let raw = unsafe {
+        heap_caps_aligned_calloc(
+            layout.align().max(4),
+            1,
+            layout.size(),
+            MemRegion::Internal.caps(),
+        )
+    };
+    NonNull::new(raw.cast())
+}
+
+impl<T> InternalBox<T> {
+    /// `value`, moved into internal DRAM. `None` if there is not enough.
+    pub fn new(value: T) -> Option<Self> {
+        let ptr = alloc_internal(Layout::new::<T>())?.cast::<T>();
+        // SAFETY: freshly allocated for a T.
+        unsafe { ptr.as_ptr().write(value) };
+        Some(Self {
+            ptr,
+            _owns: PhantomData,
+        })
+    }
+}
+
+impl<T> InternalBox<[T]> {
+    /// `[f(0), f(1), ..., f(len - 1)]` in internal DRAM. `None` if there
+    /// is not enough. (If `f` panics, the allocation leaks.)
+    pub fn from_fn(len: usize, mut f: impl FnMut(usize) -> T) -> Option<Self> {
+        let ptr = alloc_internal(Layout::array::<T>(len).ok()?)?.cast::<T>();
+        for i in 0..len {
+            // SAFETY: element i of the allocation, written once.
+            unsafe { ptr.as_ptr().add(i).write(f(i)) };
+        }
+        Some(Self {
+            ptr: NonNull::slice_from_raw_parts(ptr, len),
+            _owns: PhantomData,
+        })
+    }
+}
+
+impl<T: ?Sized> InternalBox<T> {
+    /// Leak the box, for [`InternalBox::from_raw`] to take back.
+    pub fn into_raw(b: Self) -> *mut T {
+        let p = b.ptr.as_ptr();
+        mem::forget(b);
+        p
+    }
+
+    /// # Safety
+    /// `p` came from [`InternalBox::into_raw`], and is taken back once.
+    pub unsafe fn from_raw(p: *mut T) -> Self {
+        Self {
+            // SAFETY: into_raw's pointers are not null.
+            ptr: unsafe { NonNull::new_unchecked(p) },
+            _owns: PhantomData,
+        }
+    }
+}
+
+impl<T: ?Sized> Deref for InternalBox<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: ptr is to an initialised T we own.
+        unsafe { self.ptr.as_ref() }
+    }
+}
+
+impl<T: ?Sized> DerefMut for InternalBox<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as above, and we own it uniquely.
+        unsafe { self.ptr.as_mut() }
+    }
+}
+
+impl<T: ?Sized> Drop for InternalBox<T> {
+    fn drop(&mut self) {
+        // SAFETY: an initialised T we own, dropped once; then its memory,
+        // from heap_caps_aligned_calloc unless zero-sized, freed once.
+        unsafe {
+            let size = mem::size_of_val(self.ptr.as_ref());
+            ptr::drop_in_place(self.ptr.as_ptr());
+            if size != 0 {
+                heap_caps_free(self.ptr.as_ptr().cast());
+            }
+        }
     }
 }

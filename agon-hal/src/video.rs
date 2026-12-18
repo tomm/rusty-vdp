@@ -24,6 +24,14 @@
 //! rather than preempting it; at level 3 it preempts audio, also on core 1,
 //! whose interrupt is at level 1.
 //!
+//! The interrupt is an IRAM one (`ESP_INTR_FLAG_IRAM`), as vdp-gl's, so the
+//! picture goes on while flash is written (firmware updates), when the
+//! flash cache is off on both cores and other interrupts wait. So its code
+//! is in IRAM, and all it reads is in internal RAM, never PSRAM, which the
+//! cache being off makes unreadable too: [`InternalBox`] rather than `Box`.
+//! Hardware sprites' pixels may be in PSRAM, so they are left out while
+//! flash is written ([`Video::flash_op`]).
+//!
 //! The copper's palette bands each have their own lookup table, and
 //! hardware sprites are drawn over each row's signals once it is rendered,
 //! as vdp-gl's `decorateScanLinePixels`. Both are swapped in whole through
@@ -44,9 +52,9 @@ use std::time::{Duration, Instant};
 use esp_idf_svc::hal::gpio::{Gpio4, Gpio5, Gpio15, Gpio18, Gpio19, Gpio21, Gpio22, Gpio23, Pin};
 use esp_idf_svc::hal::i2s::I2S1;
 use esp_idf_svc::sys::{
-    ESP_INTR_FLAG_LEVEL3, ESP_OK, I2S1O_DATA_OUT0_IDX, esp_err_t, esp_intr_alloc, esp_intr_free,
-    esp_ipc_call_blocking, esp_rom_gpio_connect_out_signal, esp_rom_gpio_pad_select_gpio,
-    gpio_mode_t_GPIO_MODE_OUTPUT, gpio_set_direction, intr_handle_t,
+    ESP_INTR_FLAG_IRAM, ESP_INTR_FLAG_LEVEL3, ESP_OK, I2S1O_DATA_OUT0_IDX, esp_err_t,
+    esp_intr_alloc, esp_intr_free, esp_ipc_call_blocking, esp_rom_gpio_connect_out_signal,
+    esp_rom_gpio_pad_select_gpio, gpio_mode_t_GPIO_MODE_OUTPUT, gpio_set_direction, intr_handle_t,
     periph_interrupt_t_ETS_I2S1_INTR_SOURCE, periph_module_disable, periph_module_enable,
     periph_module_t_PERIPH_I2S1_MODULE,
 };
@@ -57,7 +65,7 @@ use rusty_vdp::video::{
 };
 
 use crate::i2s::DmaDescriptor;
-use crate::mem::CapsBuffer;
+use crate::mem::{CapsBuffer, InternalBox};
 
 // ESP-IDF's APLL arbitration (esp_hw_support/include/clk_ctrl_os.h); not in
 // esp-idf-sys's generated bindings.
@@ -149,7 +157,7 @@ struct Frame {
     /// Start of each row, a permutation of the rows in `_chunks`. Atomic so
     /// that the interrupt handler, reading it on the other core, only ever
     /// sees whole pointers to rows. Boxed: `Shared` points at it.
-    rows: Box<[AtomicPtr<u8>]>,
+    rows: InternalBox<[AtomicPtr<u8>]>,
     /// The memory the rows are in.
     _chunks: Vec<CapsBuffer<u8>>,
 }
@@ -164,12 +172,12 @@ impl Frame {
             let mut chunk = CapsBuffer::<u8>::internal(n * stride)?;
             let base = chunk.as_mut_ptr();
             // SAFETY: each row is within the chunk.
-            rows.extend((0..n).map(|i| AtomicPtr::new(unsafe { base.add(i * stride) })));
+            rows.extend((0..n).map(|i| unsafe { base.add(i * stride) }));
             chunks.push(chunk);
         }
         Some(Frame {
             stride,
-            rows: rows.into_boxed_slice(),
+            rows: InternalBox::from_fn(height, |y| AtomicPtr::new(rows[y]))?,
             _chunks: chunks,
         })
     }
@@ -215,28 +223,28 @@ impl Frame {
 
 /// The copper's bands: a lookup table for each distinct palette. Rows go
 /// to bands as [`rusty_vdp::video::band_for_row`].
+/// In internal RAM, as the interrupt handler reads them.
 struct Bands {
-    /// Each band's end row, and its table.
-    bands: Vec<(u16, usize)>,
-    tables: Vec<[u32; 512]>,
+    /// Each band's end row, and its table; at least one.
+    bands: InternalBox<[(u16, usize)]>,
+    tables: CapsBuffer<[u32; 512]>,
 }
 
 impl Bands {
     #[unsafe(link_section = ".iram1.video_table_for")]
     fn table_for(&self, y: usize) -> &[u32; 512] {
         let y = y as u16;
-        let i = self
-            .bands
-            .iter()
-            .position(|b| y < b.0)
-            .unwrap_or(self.bands.len() - 1);
+        let mut i = 0;
+        while i < self.bands.len() - 1 && y >= self.bands[i].0 {
+            i += 1;
+        }
         &self.tables[self.bands[i].1]
     }
 }
 
-/// What the interrupt handler works from. Lives in a `Box` whose address is
-/// the handler's argument, from before the interrupt is allocated until
-/// after it is freed.
+/// What the interrupt handler works from. Lives in an [`InternalBox`] whose
+/// address is the handler's argument, from before the interrupt is
+/// allocated until after it is freed.
 struct Shared {
     width: usize,
     height: usize,
@@ -258,12 +266,16 @@ struct Shared {
     /// Signal byte for a black pixel, with idle syncs.
     idle: u8,
     /// The copper's bands, used instead of `table` if not null. Owned (a
-    /// leaked `Box`).
+    /// leaked `InternalBox`).
     bands: AtomicPtr<Bands>,
-    /// Hardware sprites, if not null. Owned (a leaked `Box`).
+    /// Hardware sprites, if not null. Owned (a leaked `Box`: it, and the
+    /// sprites' pixels, may be in PSRAM).
     sprites: AtomicPtr<Vec<HwSprite>>,
+    /// Flash is being written, so the cache, and PSRAM, may be off: leave
+    /// `sprites` alone.
+    flash_busy: AtomicBool,
     /// The interrupt handler is running: what it read from `bands` and
-    /// `sprites` cannot be freed yet.
+    /// `sprites` cannot be freed yet, and it may be reading sprites.
     in_isr: AtomicBool,
 }
 
@@ -272,7 +284,7 @@ impl Drop for Shared {
         // SAFETY: the interrupt has been freed (see Video::stop); the
         // pointers are ours.
         unsafe {
-            free(self.bands.swap(ptr::null_mut(), Ordering::SeqCst));
+            free_internal(self.bands.swap(ptr::null_mut(), Ordering::SeqCst));
             free(self.sprites.swap(ptr::null_mut(), Ordering::SeqCst));
         }
     }
@@ -288,6 +300,16 @@ unsafe fn free<T>(p: *mut T) {
     }
 }
 
+/// Drop a value leaked from an [`InternalBox`], if any.
+///
+/// # Safety
+/// `p` is null or from `InternalBox::into_raw`, and not used again.
+unsafe fn free_internal<T>(p: *mut T) {
+    if !p.is_null() {
+        drop(unsafe { InternalBox::from_raw(p) });
+    }
+}
+
 impl Shared {
     /// Render rows `rows` of the shown framebuffer into their line
     /// buffers, with the copper's palettes and the hardware sprites.
@@ -299,7 +321,12 @@ impl Shared {
     unsafe fn render_rows(&self, rows: core::ops::Range<usize>) {
         // SAFETY: freed only once in_isr is clear after being swapped out.
         let bands = unsafe { self.bands.load(Ordering::SeqCst).as_ref() };
-        let sprites = unsafe { self.sprites.load(Ordering::SeqCst).as_ref() };
+        // While flash is written, no sprites: they may be in PSRAM.
+        let sprites = if self.flash_busy.load(Ordering::SeqCst) {
+            None
+        } else {
+            unsafe { self.sprites.load(Ordering::SeqCst).as_ref() }
+        };
         for y in rows {
             // SAFETY: see above; tables are plain words.
             let table = match bands {
@@ -372,17 +399,42 @@ impl Shared {
         unsafe { ptr::write_volatile(self.table.get(), table) };
     }
 
-    /// Put `new` in `slot`, and free what was there once the interrupt
-    /// handler cannot be reading it. The handler sets `in_isr` before it
-    /// loads the pointers, so once it is seen clear after the swap, any
-    /// run that could have loaded the old pointer has finished.
-    fn replace<T>(&self, slot: &AtomicPtr<T>, new: Option<Box<T>>) {
-        let new = new.map_or(ptr::null_mut(), Box::into_raw);
+    /// Put `new` in `slot`, and return what was there once the interrupt
+    /// handler cannot be reading it, for the caller to free.
+    fn replace<T>(&self, slot: &AtomicPtr<T>, new: *mut T) -> *mut T {
         let old = slot.swap(new, Ordering::SeqCst);
+        self.wait_isr();
+        old
+    }
+
+    /// Wait for any run of the interrupt handler to finish. It sets
+    /// `in_isr` before it loads anything else, so once that is seen clear,
+    /// any run that started before this call has finished.
+    fn wait_isr(&self) {
         while self.in_isr.load(Ordering::SeqCst) {
             core::hint::spin_loop();
         }
-        // SAFETY: old came from Box::into_raw, and is no longer reachable.
+    }
+
+    fn set_bands(&self, new: Option<InternalBox<Bands>>) {
+        let old = self.replace(
+            &self.bands,
+            new.map_or(ptr::null_mut(), InternalBox::into_raw),
+        );
+        // SAFETY: from InternalBox::into_raw, and no longer reachable.
+        unsafe { free_internal(old) };
+    }
+
+    /// Set the hardware sprites; none if `new` is empty.
+    fn set_sprites(&self, new: &[HwSprite]) {
+        // Boxed: an AtomicPtr needs a thin pointer.
+        let new = if new.is_empty() {
+            ptr::null_mut()
+        } else {
+            Box::into_raw(Box::new(new.to_vec()))
+        };
+        let old = self.replace(&self.sprites, new);
+        // SAFETY: from Box::into_raw, and no longer reachable.
         unsafe { free(old) };
     }
 }
@@ -426,7 +478,8 @@ const ISR_CORE: u32 = 1;
 /// The I2S1 interrupt's level: 3, the highest a Rust handler can have, so
 /// it preempts the audio (I2S0) interrupt at level 1, and the FreeRTOS
 /// tick, on its core. Critical sections still mask it (they mask up to
-/// level 3).
+/// level 3). It is allocated as an IRAM interrupt (see the module docs):
+/// `esp_intr_alloc` refuses that if the handler is not in IRAM.
 const ISR_LEVEL: u32 = ESP_INTR_FLAG_LEVEL3;
 
 /// Allocate the I2S1 interrupt with `shared` as its argument, on
@@ -448,7 +501,7 @@ unsafe fn alloc_isr(shared: &Shared) -> Result<intr_handle_t, esp_err_t> {
         a.err = unsafe {
             esp_intr_alloc(
                 periph_interrupt_t_ETS_I2S1_INTR_SOURCE as i32,
-                ISR_LEVEL as i32,
+                (ISR_LEVEL | ESP_INTR_FLAG_IRAM) as i32,
                 Some(isr),
                 a.arg,
                 &mut a.intr,
@@ -478,7 +531,7 @@ struct Scanout {
     frames: Vec<Frame>,
     /// The framebuffer being drawn into.
     drawing: usize,
-    shared: Box<Shared>,
+    shared: InternalBox<Shared>,
     intr: intr_handle_t,
     /// Signal byte for a black pixel, with idle syncs.
     idle: u8,
@@ -607,7 +660,7 @@ impl Video {
         for (p, l) in line_ptrs.iter_mut().zip(&mut lines) {
             *p = l.as_mut_ptr();
         }
-        let shared = Box::new(Shared {
+        let shared = InternalBox::new(Shared {
             width,
             height,
             bpp,
@@ -622,8 +675,10 @@ impl Video {
             idle,
             bands: AtomicPtr::new(ptr::null_mut()),
             sprites: AtomicPtr::new(ptr::null_mut()),
+            flash_busy: AtomicBool::new(false),
             in_isr: AtomicBool::new(false),
-        });
+        })
+        .ok_or(VideoError::OutOfMemory)?;
         // 64 colours are fixed; palettes start black until set.
         let sig: Vec<u8> = if bpp == 8 {
             (0..64).map(|v| signals(idle, Rgb222::new(v))).collect()
@@ -694,7 +749,7 @@ impl Video {
         {
             let sig: Vec<u8> = palette.iter().map(|&c| signals(s.idle, c)).collect();
             s.shared.set_signals(&sig);
-            s.shared.replace(&s.shared.bands, None);
+            s.shared.set_bands(None);
         }
     }
 
@@ -708,7 +763,7 @@ impl Video {
         }
         // One table for each distinct palette.
         let mut palettes: Vec<&[Rgb222]> = Vec::new();
-        let mut list = Vec::with_capacity(bands.len());
+        let mut list: Vec<(u16, usize)> = Vec::with_capacity(bands.len());
         for b in bands {
             let i = palettes
                 .iter()
@@ -719,26 +774,45 @@ impl Video {
                 });
             list.push((b.end_row, i));
         }
-        let tables = palettes
-            .iter()
-            .map(|p| {
-                let sig: Vec<u8> = p.iter().map(|&c| signals(s.idle, c)).collect();
-                packed::signal_table(s.bpp, &sig)
-            })
-            .collect();
-        let new = Bands {
-            bands: list,
-            tables,
+        // In internal RAM, for the interrupt handler; left as they were if
+        // there is not enough.
+        let Some(mut tables) = CapsBuffer::<[u32; 512]>::internal(palettes.len()) else {
+            return;
         };
-        s.shared.replace(&s.shared.bands, Some(Box::new(new)));
+        for (t, p) in tables.iter_mut().zip(&palettes) {
+            let sig: Vec<u8> = p.iter().map(|&c| signals(s.idle, c)).collect();
+            *t = packed::signal_table(s.bpp, &sig);
+        }
+        let Some(new) = InternalBox::from_fn(list.len(), |i| list[i])
+            .and_then(|bands| InternalBox::new(Bands { bands, tables }))
+        else {
+            return;
+        };
+        s.shared.set_bands(Some(new));
     }
 
     /// Set the hardware sprites drawn over the picture.
     pub fn set_hw_sprites(&mut self, sprites: &[HwSprite]) {
         if let Some(s) = self.scanout.as_mut() {
-            let new = (!sprites.is_empty()).then(|| Box::new(sprites.to_vec()));
-            s.shared.replace(&s.shared.sprites, new);
+            s.shared.set_sprites(sprites);
         }
+    }
+
+    /// Run `f`, which writes flash, with the interrupt handler kept off
+    /// what may be in PSRAM (hardware sprites), which flash operations make
+    /// unreadable (see the module docs). Sprites are not drawn meanwhile.
+    pub fn flash_op<R>(&self, f: impl FnOnce() -> R) -> R {
+        let Some(s) = self.scanout.as_ref() else {
+            return f();
+        };
+        // The handler sets in_isr, then reads flash_busy: once in_isr is
+        // seen clear after this store, no run is reading sprites, and
+        // later runs see flash_busy.
+        s.shared.flash_busy.store(true, Ordering::SeqCst);
+        s.shared.wait_isr();
+        let r = f();
+        s.shared.flash_busy.store(false, Ordering::SeqCst);
+        r
     }
 
     /// Show the buffer drawn into (if double buffered) at the next frame,

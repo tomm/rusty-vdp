@@ -822,6 +822,7 @@ impl<H: Hal> RustyVdp<H> {
                     self.graphics.line.set_pattern_length(b);
                 }
             }
+            VDP_DEBUG => self.vdu_sys_debug(),
             VDP_CONSOLEMODE => {
                 // As agon-vdp, a timeout (-1) turns it on.
                 let b = self.read_byte_t();

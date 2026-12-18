@@ -9,6 +9,14 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 # saved on the interrupted task's stack, so the peak varies).
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
 
+# The main task (the VDU loop, core 0) is busy for as long as there is
+# work, spin-waiting for frames, so core 0's idle task may not run for
+# seconds. Left watched, the task watchdog fired every 5s, and printing
+# its report stalled the main task and made the video interrupt miss
+# rows: a one-frame glitch. agon-vdp's loop runs in Arduino's loopTask on
+# core 1, leaving core 0's idle task free to run, so it never fires there.
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
+
 # ESP32 UART0 is DBGSerial (USB serial), owned by the HAL; keep the IDF console
 # at the same baud rate so boot messages are readable too.
 CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
@@ -43,3 +51,11 @@ CONFIG_ESP_TIMER_TASK_AFFINITY_CPU0=y
 CONFIG_ESP_TIMER_ISR_AFFINITY_CPU0=y
 CONFIG_FREERTOS_TIMER_TASK_AFFINITY_CPU0=y
 CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+
+# The FreeRTOS task list for the debug status (VDU 23, 0, &FD, 0):
+# uxTaskGetSystemState, and each task's CPU time (counted from esp_timer
+# at every context switch).
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+# 64-bit, in microseconds: 32 bits would wrap after 71 minutes.
+CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64=y

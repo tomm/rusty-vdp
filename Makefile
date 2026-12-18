@@ -57,6 +57,8 @@ PARTITIONS  := agon-hal/partitions.csv
 PORT        ?= /dev/ttyUSB0
 # agon-hal features, e.g. FEATURES="log-audio log-graphics" for their debug logs
 FEATURES    ?=
+# The mode the startup_mode feature starts up in.
+export STARTUP_MODE
 EMU         := flexe-agon-emulator
 EMU_OUT     := target/emu-test
 # Emulator runs last this many emulated seconds (AGON_FLEXE_SECONDS), however

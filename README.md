@@ -6,6 +6,36 @@ Agon.
 
 It is a work in progress: see [TODO.md](TODO.md) for what is not done yet.
 
+## Features
+- All Platform MOS 2.16.0 Features.
+- Extension: 256 and true colour terminal escape sequences (resolving to nearest Agon colours).
+- Extension: `VDU 23 0 253 0` prints VDP debug info to screen and USB serial.
+
+## Flashing a pre-compiled firmware.bin
+
+`firmware.bin` installs the same way as Agon Platform VDP's. Either:
+
+- on the Agon: copy it to the SD card and run the
+  [agon-flash](https://github.com/envenomator/agon-flash) utility's
+  `flash vdp firmware.bin`; or
+- from a computer, over the Agon's USB port, with
+  [espflash](https://github.com/esp-rs/espflash), write it to the first
+  app partition:
+
+  ```sh
+  espflash write-bin --port /dev/ttyUSB0 0x10000 firmware.bin
+  ```
+
+  If the VDP has ever been updated from MOS (`VDU 23, 0, &A1`), the
+  other app partition may be the one that boots: erase `otadata` too, so
+  the first boots again:
+
+  ```sh
+  espflash erase-region --port /dev/ttyUSB0 0xe000 0x2000
+  ```
+
+  This keeps the bootloader and partition table already on the Agon.
+
 ## Building the firmware
 
 These steps are for Linux, with `git`, `python3` and `make` installed.
@@ -68,6 +98,15 @@ with `FEATURES`, for example:
 
 ```sh
 make flash FEATURES="log-audio log-graphics"
+```
+
+`startup_mode` starts the VDP in the mode `STARTUP_MODE` gives instead
+of mode 0. `capslock_as_lctrl` makes Caps Lock another left Ctrl, and
+`scrlock_as_capslock` makes Scroll Lock Caps Lock, its LED showing caps
+lock:
+
+```sh
+make flash FEATURES="startup_mode capslock_as_lctrl scrlock_as_capslock" STARTUP_MODE=3
 ```
 
 To return to Agon Platform VDP, flash its firmware the way you normally would.

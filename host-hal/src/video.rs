@@ -2,8 +2,8 @@
 //! complete RGB888 frames at the mode's refresh rate, as a display would
 //! scan out real hardware.
 
-use crossbeam_channel::{Sender, Receiver, TrySendError, bounded};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,17 @@ const FRAME_QUEUE: usize = 2;
 /// How often the scanout thread checks for a mode while there is none.
 const IDLE_POLL: Duration = Duration::from_millis(10);
 
+/// The longest [`Video::swap_buffers`] waits for scanout to take a frame,
+/// rather than hang if scanout has stopped. A frame takes at most 20ms.
+const VBLANK_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// What the VDP and the scanout thread share.
+struct Shared {
+    screen: Mutex<Option<Screen>>,
+    /// Notified each time scanout takes a frame: the vertical blank.
+    vblank: Condvar,
+}
+
 /// The framebuffers of the current mode.
 struct Screen {
     width: u16,
@@ -87,6 +98,8 @@ struct Screen {
     bands: Vec<(u16, Vec<Rgb222>)>,
     /// Drawn over each frame as it is sent.
     hw_sprites: Vec<HwSprite>,
+    /// Frames scanout has taken of this mode.
+    scans: u64,
 }
 
 impl Screen {
@@ -102,6 +115,7 @@ impl Screen {
             palette: self.palette.clone(),
             bands: self.bands.clone(),
             hw_sprites: self.hw_sprites.clone(),
+            scans: self.scans,
         }
     }
 
@@ -116,26 +130,29 @@ impl Screen {
 
 /// The VDP's side of host video. Dropping it stops scanout.
 pub(crate) struct Video {
-    screen: Arc<Mutex<Option<Screen>>>,
+    shared: Arc<Shared>,
 }
 
 impl Video {
     /// Start scanout, sending frames to the returned receiver.
     pub(crate) fn start() -> (Video, Receiver<Frame>) {
-        let screen = Arc::new(Mutex::new(None));
+        let shared = Arc::new(Shared {
+            screen: Mutex::new(None),
+            vblank: Condvar::new(),
+        });
         let (tx, rx) = bounded(FRAME_QUEUE);
-        let weak = Arc::downgrade(&screen);
+        let weak = Arc::downgrade(&shared);
         thread::Builder::new()
             .name("host-hal scanout".into())
             .spawn(move || scanout(weak, tx))
             .expect("cannot start scanout thread");
-        (Video { screen }, rx)
+        (Video { shared }, rx)
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Screen>> {
         // A panic elsewhere while holding the lock leaves pixels, which are
         // always valid, so carry on.
-        self.screen.lock().unwrap_or_else(|e| e.into_inner())
+        self.shared.screen.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn set_mode(&self, mode: &VideoMode) {
@@ -156,6 +173,7 @@ impl Video {
             },
             bands: Vec::new(),
             hw_sprites: Vec::new(),
+            scans: 0,
         });
     }
 
@@ -185,12 +203,21 @@ impl Video {
         }
     }
 
-    /// Swap buffers. Natively there is no beam to wait for: the next frame
-    /// sent shows the new buffer.
+    /// Swap buffers (if double buffered), then wait for the vertical
+    /// blank: until scanout has taken its next frame, which shows the
+    /// buffer just drawn. Platform VDP waits likewise in every mode, and
+    /// programs rely on it for timing.
     pub(crate) fn swap_buffers(&self) {
-        if let Some(s) = self.lock().as_mut() {
-            s.drawing = s.shown();
-        }
+        let mut guard = self.lock();
+        let Some(s) = guard.as_mut() else { return };
+        s.drawing = s.shown();
+        let scans = s.scans;
+        let _ = self
+            .shared
+            .vblank
+            .wait_timeout_while(guard, VBLANK_TIMEOUT, |screen| {
+                screen.as_ref().is_some_and(|s| s.scans == scans)
+            });
     }
 
     pub(crate) fn write_span(&self, x: u16, y: u16, pixels: &[u8]) {
@@ -265,21 +292,26 @@ impl Video {
 
 /// Scanout thread: once per frame period, convert the framebuffer to RGB888
 /// and send it. Ends when the [`Video`] is dropped or the receiver is gone.
-fn scanout(screen: Weak<Mutex<Option<Screen>>>, tx: Sender<Frame>) {
+fn scanout(shared: Weak<Shared>, tx: Sender<Frame>) {
     let mut next = Instant::now();
     loop {
-        let Some(screen) = screen.upgrade() else {
+        let Some(shared) = shared.upgrade() else {
             return;
         };
         // Only copy under the lock: converting takes longer, more than a
         // frame period in an unoptimised build, and holding the lock that
         // long starves the VDP of its framebuffer.
-        let shown = screen
+        let shown = shared
+            .screen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(Screen::snapshot);
-        drop(screen);
+            .as_mut()
+            .map(|s| {
+                s.scans += 1;
+                s.snapshot()
+            });
+        shared.vblank.notify_all();
+        drop(shared);
         let period = shown.as_ref().map_or(IDLE_POLL, |s| {
             Duration::from_secs_f64(s.frame_period_us / 1e6)
         });
