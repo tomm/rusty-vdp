@@ -3,8 +3,8 @@
 use agon_hal::AgonHAL;
 use agon_hal::mem::{CapsBuffer, MemRegion};
 #[cfg(feature = "startup_mode")]
-use rusty_vdp::video::VideoMode;
-use rusty_vdp::{RustyVdp, VERSION, debug_log};
+use vdp_core::video::VideoMode;
+use vdp_core::{RustyVdp, VERSION, debug_log};
 
 fn main() {
     let mut vdp: RustyVdp<AgonHAL> = RustyVdp::new();

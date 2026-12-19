@@ -5,8 +5,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use host_hal::{Frame, HostHAL, HostHALConnector};
-use rusty_vdp::video::{DEFAULT_PALETTE_64, VideoMode, test_pattern_pixel};
-use rusty_vdp::{Hal, RustyVdp};
+use vdp_core::video::{DEFAULT_PALETTE_64, VideoMode, test_pattern_pixel};
+use vdp_core::{Hal, RustyVdp};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -166,8 +166,8 @@ fn swap_waits_for_vblank_in_single_and_double_buffered_modes() {
 
 #[test]
 fn palette_bands_and_hardware_sprites_scanned_out() {
-    use rusty_vdp::buffers::BlockData;
-    use rusty_vdp::video::{HwSprite, PaletteBand, Rgb222};
+    use vdp_core::buffers::BlockData;
+    use vdp_core::video::{HwSprite, PaletteBand, Rgb222};
     let (mut hal, mos) = HostHAL::with_connector();
     // 320x240, 4 colours: all pixel value 1.
     hal.video_set_mode(&VideoMode::by_number(10, false).unwrap())

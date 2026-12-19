@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use host_hal::{HostHAL, HostHALConnector};
-use rusty_vdp::{RustyVdp, VERSION, boot_banner, debug_log};
+use vdp_core::{RustyVdp, VERSION, boot_banner, debug_log};
 
 /// Everything platform MOS sent the VDP while booting, and what the VDP
 /// replied (captured by `make emu-test`).

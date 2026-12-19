@@ -89,7 +89,7 @@ flash: firmware
 		--partition-table $(PARTITIONS) --erase-parts otadata $(ESP_ELF) < /dev/null
 
 # Flash firmware that runs vdpbench's tests on the VDP at start-up
-# (rusty-vdp's bench.rs), and print the results from DBGSerial; also saved to
+# (vdp-core's bench.rs), and print the results from DBGSerial; also saved to
 # target/bench-probe.txt. The firmware then boots as usual.
 bench-probe:
 	$(MAKE) flash FEATURES="$(FEATURES) bench-probe"

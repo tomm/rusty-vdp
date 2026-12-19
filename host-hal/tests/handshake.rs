@@ -6,7 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use host_hal::{HostHAL, HostHALConnector};
-use rusty_vdp::{Hal, RustyVdp};
+use vdp_core::{Hal, RustyVdp};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 

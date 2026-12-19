@@ -52,7 +52,7 @@ def parse_layouts():
     """The layouts, from rusty-vdp's tables (generated from FabGL's):
     {static name: {inherited, scancodes, alternates, dead_keys}}, and the
     static name of each region's."""
-    text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rusty-vdp",
+    text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vdp-core",
                              "src", "keyboard", "layouts.rs")).read()
     layouts = {}
     for name, body in re.findall(r"pub static (\w+): LayoutDef = LayoutDef \{(.*?)\n\};", text, re.S):

@@ -5,11 +5,11 @@
 # directory (agon-hal/rust-toolchain.toml and agon-hal/.cargo/config.toml).
 [workspace]
 resolver = "3"
-members = ["rusty-vdp", "host-hal", "esp32-ulp"]
+members = ["vdp-core", "host-hal", "esp32-ulp"]
 exclude = ["agon-hal", "agon-vdp", "flexe-agon-emulator"]
 
 [workspace.package]
-version = "2.16.0-rev3"
+version = "2.16.0-rev4"
 edition = "2024"
 
 # Host scanout converts a whole frame to RGB888 at the mode's refresh rate:
@@ -18,10 +18,10 @@ edition = "2024"
 opt-level = 3
 
 [package]
-name = "vdp"
+name = "rusty-vdp"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-rusty-vdp = { path = "rusty-vdp" }
+vdp-core = { path = "vdp-core" }
 host-hal = { path = "host-hal" }

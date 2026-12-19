@@ -14,7 +14,7 @@ Terminology (as in the original agon-vdp):
 - DBGSerial: the esp32's USB serial port, used for debug output.
 
 Codebase rules:
-- unsafe code is permitted in AgonHAL, but forbidden in rusty-vdp and HostHAL.
+- unsafe code is permitted in AgonHAL, but forbidden in vdp-core and HostHAL.
 
 ## ESP32 cores
 - Core 0 is for UART0 ISR, the vdu stream processor, and application-layer threads like Terminal mode

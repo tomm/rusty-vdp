@@ -6,8 +6,8 @@ use std::thread;
 use std::time::Duration;
 
 use host_hal::{HostAudio, HostHAL, HostHALConnector};
-use rusty_vdp::RustyVdp;
-use rusty_vdp::audio::{DEFAULT_SAMPLE_RATE, SILENCE, STATUS_ACTIVE, STATUS_PLAYING};
+use vdp_core::RustyVdp;
+use vdp_core::audio::{DEFAULT_SAMPLE_RATE, SILENCE, STATUS_ACTIVE, STATUS_PLAYING};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 

@@ -7,8 +7,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusty_vdp::font::AGON_FONT;
-use rusty_vdp::video::{
+use vdp_core::font::AGON_FONT;
+use vdp_core::video::{
     HwSprite, PaletteBand, Rgb222, VideoMode, band_for_row, clip_copy, clip_rect,
 };
 

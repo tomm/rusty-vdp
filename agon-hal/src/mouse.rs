@@ -27,7 +27,7 @@ use esp_idf_svc::hal::gpio::{Gpio26, Gpio27};
 use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
 
 use crate::ps2::{Pace, Port, SendError};
-use rusty_vdp::mouse::{MouseCommand, MouseDecoder, MouseReport};
+use vdp_core::mouse::{MouseCommand, MouseDecoder, MouseReport};
 
 const PS2_ACK: u8 = 0xFA;
 const PS2_RESEND: u8 = 0xFE;

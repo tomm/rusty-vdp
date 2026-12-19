@@ -1,7 +1,7 @@
 # Plan: terminal mode (`VDU 23, 0, &FF`)
 
-**Status: implemented** (all phases), in `rusty-vdp/src/terminal/` and
-`rusty-vdp/src/vdu_terminal.rs`, and matched against agon-vdp in the
+**Status: implemented** (all phases), in `vdp-core/src/terminal/` and
+`vdp-core/src/vdu_terminal.rs`, and matched against agon-vdp in the
 emulator (`make emu-terminal`). Where the result differs from this plan:
 
 - The modules are `terminal/mod.rs` (state, parser, screen and drawing,

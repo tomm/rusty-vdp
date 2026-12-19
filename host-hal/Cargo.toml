@@ -5,13 +5,13 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-# Debug logging of audio and graphics commands (see rusty-vdp).
-log-audio = ["rusty-vdp/log-audio"]
-log-graphics = ["rusty-vdp/log-graphics"]
+# Debug logging of audio and graphics commands (see vdp-core).
+log-audio = ["vdp-core/log-audio"]
+log-graphics = ["vdp-core/log-graphics"]
 
 [dependencies]
 crossbeam-channel = "0.5.17"
-rusty-vdp = { path = "../rusty-vdp" }
+vdp-core = { path = "../vdp-core" }
 
 [[bin]]
 name = "rusty-vdp-host"

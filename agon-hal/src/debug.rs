@@ -13,7 +13,7 @@ use esp_idf_svc::sys::{
     heap_caps_get_free_size, heap_caps_get_total_size, uxTaskGetNumberOfTasks,
     uxTaskGetSystemState, xTaskGetCoreID,
 };
-use rusty_vdp::debug_status::{DebugStatus, MemoryStats, TaskState, TaskStats};
+use vdp_core::debug_status::{DebugStatus, MemoryStats, TaskState, TaskStats};
 
 use crate::mem::MemRegion;
 

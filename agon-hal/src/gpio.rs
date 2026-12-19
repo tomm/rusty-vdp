@@ -5,7 +5,7 @@
 
 use esp_idf_svc::sys;
 
-use rusty_vdp::GpioMode;
+use vdp_core::GpioMode;
 
 /// Whether the ESP32 has GPIO `pin`.
 fn exists(pin: i32) -> bool {

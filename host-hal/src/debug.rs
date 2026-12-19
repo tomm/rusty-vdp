@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::time::{Duration, Instant};
 
-use rusty_vdp::debug_status::{DebugStatus, MemoryStats, TaskState, TaskStats};
+use vdp_core::debug_status::{DebugStatus, MemoryStats, TaskState, TaskStats};
 
 /// `/proc`'s CPU times are in clock ticks: USER_HZ, 100 on Linux
 /// (`sysconf(_SC_CLK_TCK)`, which needs libc).

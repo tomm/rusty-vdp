@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use rusty_vdp::audio::{AudioSource, DEFAULT_SAMPLE_RATE, SILENCE};
+use vdp_core::audio::{AudioSource, DEFAULT_SAMPLE_RATE, SILENCE};
 
 /// The connector's end of the VDP's audio output.
 ///

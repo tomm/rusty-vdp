@@ -35,7 +35,7 @@ use esp_idf_svc::sys::{
     rtc_gpio_pulldown_dis, rtc_gpio_pullup_dis, rtc_gpio_set_direction, tskTaskControlBlock,
     xTaskGenericNotifyFromISR,
 };
-use rusty_vdp::audio::{AudioSource, SILENCE};
+use vdp_core::audio::{AudioSource, SILENCE};
 
 use crate::i2s;
 use crate::mem::CapsBuffer;

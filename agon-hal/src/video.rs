@@ -59,8 +59,8 @@ use esp_idf_svc::sys::{
     periph_module_t_PERIPH_I2S1_MODULE,
 };
 
-use rusty_vdp::packed;
-use rusty_vdp::video::{
+use vdp_core::packed;
+use vdp_core::video::{
     HwSprite, PaletteBand, Rgb222, VideoError, VideoMode, bits_per_pixel, clip_copy, clip_rect,
 };
 
@@ -222,7 +222,7 @@ impl Frame {
 }
 
 /// The copper's bands: a lookup table for each distinct palette. Rows go
-/// to bands as [`rusty_vdp::video::band_for_row`].
+/// to bands as [`vdp_core::video::band_for_row`].
 /// In internal RAM, as the interrupt handler reads them.
 struct Bands {
     /// Each band's end row, and its table; at least one.

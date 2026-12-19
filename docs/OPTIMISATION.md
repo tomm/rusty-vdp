@@ -48,7 +48,7 @@ Done so far, in order of effect:
   (saved to `target/bench-probe.txt`). It takes about 5 minutes,
   including a ~4 minute LTO build, and needs nobody at the Agon.
   - It also prints micro-timings of the layers under a PLOT
-    (`RustyVdp::bench_layers` in `rusty-vdp/src/bench.rs`). Add more there
+    (`RustyVdp::bench_layers` in `vdp-core/src/bench.rs`). Add more there
     to split a cost before guessing at it.
   - It does not go through VDPSerial, so per-byte serial costs only show
     up in a real vdpbench run.
@@ -68,7 +68,7 @@ Rough order of value. Figures are vdpbench, ops/s, mode 11 / mode 8.
 1. **Sprites in 8 bpp** (707 against agon-vdp's 3246) and the **tile
    layer in 8 bpp** (23 against 94). In 1 bpp we are level or ahead, so
    the cost is something agon-vdp avoids at 8 bpp. Look at:
-   - `show_sprites` and `hide_sprites` (`rusty-vdp/src/sprites.rs`):
+   - `show_sprites` and `hide_sprites` (`vdp-core/src/sprites.rs`):
      save and restore go through `video_read_span` and `video_write_span`
      a row at a time, allocating a `Vec` per sprite on every show;
    - `draw_bitmap_data`'s per-row `read_span` and `write_span`;
@@ -102,7 +102,7 @@ Rough order of value. Figures are vdpbench, ops/s, mode 11 / mode 8.
    bytes are buffered, would save about 1.5 us per command. Vsync
    callbacks must still run, so `vsync_deadline` can't simply be skipped.
 6. **Text glyphs.** Text is ahead of agon-vdp but is the next largest
-   per-command cost. `draw_glyph` and `plot_char` (`rusty-vdp/src/text.rs`)
+   per-command cost. `draw_glyph` and `plot_char` (`vdp-core/src/text.rs`)
    expand bits one pixel at a time. A lookup table from a glyph byte to
    packed pixels would write whole bytes when the glyph is byte-aligned.
 7. **IRAM budget.** About 12 KB is free. Candidates, if probes show

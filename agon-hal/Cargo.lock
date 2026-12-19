@@ -9,7 +9,7 @@ dependencies = [
  "embuild",
  "esp-idf-svc",
  "esp32-ulp",
- "rusty-vdp",
+ "vdp-core",
 ]
 
 [[package]]
@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "esp32-ulp"
-version = "2.16.0-rev3"
+version = "2.16.0-rev4"
 
 [[package]]
 name = "fastrand"
@@ -1129,10 +1129,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "rusty-vdp"
-version = "2.16.0-rev3"
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1447,6 +1443,10 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+
+[[package]]
+name = "vdp-core"
+version = "2.16.0-rev4"
 
 [[package]]
 name = "version_check"

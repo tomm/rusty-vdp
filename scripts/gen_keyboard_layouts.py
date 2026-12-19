@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate rusty-vdp/src/keyboard/layouts.rs from vdp-gl's keyboard tables.
+"""Generate vdp-core/src/keyboard/layouts.rs from vdp-gl's keyboard tables.
 
 Usage: gen_keyboard_layouts.py VDP_GL_SRC OUTPUT
 

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use esp_idf_svc::hal::gpio::{Gpio32, Gpio33};
 
 use crate::ps2::{Pace, Port, SendError};
-use rusty_vdp::keyboard::{KeyEvent, KeyboardState, PS2_ACK, PS2_BAT_OK, Ps2Decoder};
+use vdp_core::keyboard::{KeyEvent, KeyboardState, PS2_ACK, PS2_BAT_OK, Ps2Decoder};
 
 /// How long the keyboard has to answer a command (PS/2: 20ms).
 const REPLY_TIMEOUT: Duration = Duration::from_millis(25);

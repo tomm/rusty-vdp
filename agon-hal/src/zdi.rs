@@ -12,7 +12,7 @@ use esp_idf_svc::hal::delay::Ets;
 use esp_idf_svc::hal::interrupt;
 use esp_idf_svc::sys;
 
-use rusty_vdp::ZdiOp;
+use vdp_core::ZdiOp;
 
 const TCK: u32 = 26;
 const TDI: u32 = 27;

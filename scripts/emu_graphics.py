@@ -1071,7 +1071,7 @@ def orientation(b, mode=8):
 
 def system_font():
     """The Agon system font, from rusty-vdp's copy of it."""
-    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../rusty-vdp/src/font.rs")
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../vdp-core/src/font.rs")
     data = []
     for line in open(src):
         line = line.strip()

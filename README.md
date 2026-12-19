@@ -120,7 +120,7 @@ app partition and boot it.
 
 ## Running on your computer (host-hal)
 
-The VDP itself is in the platform-independent `rusty-vdp` crate. It reaches
+The VDP itself is in the platform-independent `vdp-core` crate. It reaches
 the hardware only through a HAL trait, which has two implementations:
 
 - `agon-hal`, the ESP32 firmware above;
@@ -147,7 +147,7 @@ comments at the top of the [Makefile](Makefile) describe each target.
 
 | Directory | Contents |
 |---|---|
-| `rusty-vdp` | The VDP core: VDU commands, text, graphics, audio, keyboard, mouse, terminal mode |
+| `vdp-core` | The VDP core: VDU commands, text, graphics, audio, keyboard, mouse, terminal mode |
 | `agon-hal` | The ESP32 HAL and firmware: VGA output, audio DAC, serial, PS/2 |
 | `host-hal` | The host HAL and its test program |
 | `esp32-ulp` | The ESP32 ULP program that runs the PS/2 keyboard and mouse ports |

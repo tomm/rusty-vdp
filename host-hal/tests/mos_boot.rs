@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use host_hal::{HostHAL, HostHALConnector};
-use rusty_vdp::{RustyVdp, boot_banner};
+use vdp_core::{RustyVdp, boot_banner};
 
 const MOS_BOOT: &[u8] = include_bytes!("data/mos_platform_boot.bin");
 const MOS_BOOT_REPLIES: &[u8] = include_bytes!("data/mos_platform_boot_replies.bin");

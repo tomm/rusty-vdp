@@ -6,8 +6,8 @@ use std::thread;
 use std::time::Duration;
 
 use host_hal::{HostHAL, HostHALConnector, KeyEvent, KeyboardState, Leds};
-use rusty_vdp::RustyVdp;
-use rusty_vdp::keyboard::vk;
+use vdp_core::RustyVdp;
+use vdp_core::keyboard::vk;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 

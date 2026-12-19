@@ -22,11 +22,11 @@ use esp_idf_svc::hal::uart::UartDriver;
 use esp_idf_svc::hal::uart::config::{Config, FlowControl};
 use esp_idf_svc::hal::units::Hertz;
 
-use rusty_vdp::audio::AudioSource;
-use rusty_vdp::keyboard::{Input, KeyboardState};
-use rusty_vdp::mouse::MouseCommand;
-use rusty_vdp::video::{HwSprite, PaletteBand, Rgb222, VideoError, VideoMode};
-use rusty_vdp::{Hal, ZdiOp};
+use vdp_core::audio::AudioSource;
+use vdp_core::keyboard::{Input, KeyboardState};
+use vdp_core::mouse::MouseCommand;
+use vdp_core::video::{HwSprite, PaletteBand, Rgb222, VideoError, VideoMode};
+use vdp_core::{Hal, ZdiOp};
 
 /// DBGSerial baud rate (agon-vdp's `SERIALBAUDRATE`).
 pub const DBG_SERIAL_BAUD_RATE: u32 = 115_200;
@@ -191,7 +191,7 @@ impl Hal for AgonHAL {
         }
     }
 
-    fn debug_status(&mut self) -> Option<rusty_vdp::debug_status::DebugStatus> {
+    fn debug_status(&mut self) -> Option<vdp_core::debug_status::DebugStatus> {
         Some(self.debug.status())
     }
 
@@ -363,7 +363,7 @@ impl Hal for AgonHAL {
         self.zdi.transfer(ops, data);
     }
 
-    fn gpio_configure(&mut self, pin: i32, mode: rusty_vdp::GpioMode) {
+    fn gpio_configure(&mut self, pin: i32, mode: vdp_core::GpioMode) {
         gpio::configure(pin, mode);
     }
 
@@ -449,7 +449,7 @@ impl Hal for AgonHAL {
 impl AgonHAL {
     /// The mouse's next report, unless ZDI has its pins: then what the
     /// ULP makes of ZDI's clocking is thrown away.
-    fn next_mouse_report(&mut self) -> Option<rusty_vdp::mouse::MouseReport> {
+    fn next_mouse_report(&mut self) -> Option<vdp_core::mouse::MouseReport> {
         let report = self.mouse.next_report();
         if self.zdi.claimed() { None } else { report }
     }

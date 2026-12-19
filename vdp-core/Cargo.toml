@@ -1,5 +1,5 @@
 [package]
-name = "rusty-vdp"
+name = "vdp-core"
 description = "Platform-agnostic core of the rusty-vdp Agon VDP"
 version.workspace = true
 edition.workspace = true

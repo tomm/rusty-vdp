@@ -33,12 +33,12 @@ use std::panic::{self, AssertUnwindSafe};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusty_vdp::audio::AudioSource;
-use rusty_vdp::keyboard::Input;
-pub use rusty_vdp::keyboard::{KeyEvent, KeyboardState, Leds};
-pub use rusty_vdp::mouse::{MouseCommand, MouseReport};
-use rusty_vdp::video::{HwSprite, PaletteBand, Rgb222, VideoError, VideoMode};
-use rusty_vdp::{Hal, RustyVdp};
+use vdp_core::audio::AudioSource;
+use vdp_core::keyboard::Input;
+pub use vdp_core::keyboard::{KeyEvent, KeyboardState, Leds};
+pub use vdp_core::mouse::{MouseCommand, MouseReport};
+use vdp_core::video::{HwSprite, PaletteBand, Rgb222, VideoError, VideoMode};
+use vdp_core::{Hal, RustyVdp};
 
 /// The host side of a [`HostHAL`]: what the VDP's hardware is wired to.
 ///
@@ -266,7 +266,7 @@ impl Hal for HostHAL {
         Self::with_connector().0
     }
 
-    fn debug_status(&mut self) -> Option<rusty_vdp::debug_status::DebugStatus> {
+    fn debug_status(&mut self) -> Option<vdp_core::debug_status::DebugStatus> {
         Some(self.debug.status())
     }
 
