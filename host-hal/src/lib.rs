@@ -109,21 +109,48 @@ struct Reset;
 /// Run the VDP as [`RustyVdp::serve`] does, starting it again from
 /// power-on whenever it resets ([`HostHALConnector::reset_vdp`], or a
 /// [`Hal::restart`] by the VDP itself). Any other panic carries on.
-pub fn serve(mut vdp: RustyVdp<HostHAL>) -> ! {
+///
+/// `vdp` must already be booted. Each reset boots it in screen mode
+/// `mode`, or in [`STARTUP_MODE`](vdp_core::STARTUP_MODE) if `None`.
+///
+/// # Panics
+///
+/// If `mode` is not a screen mode agon-vdp has.
+pub fn serve(mut vdp: RustyVdp<HostHAL>, mode: Option<u8>) -> ! {
+    let mode = video_mode(mode);
     loop {
         let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| vdp.serve()));
         if !payload.is::<Reset>() {
             panic::resume_unwind(payload);
         }
         vdp = RustyVdp::with_hal(vdp.into_hal());
-        vdp.boot();
+        boot(&mut vdp, mode);
     }
 }
 
-/// [`RustyVdp::boot`], then [`serve`]: [`RustyVdp::run`] with resets.
-pub fn run(mut vdp: RustyVdp<HostHAL>) -> ! {
-    vdp.boot();
-    serve(vdp)
+/// Boot the VDP, then [`serve`]: [`RustyVdp::run`] with resets. It boots,
+/// and boots again on each reset, in screen mode `mode`, or in
+/// [`STARTUP_MODE`](vdp_core::STARTUP_MODE) if `None`.
+///
+/// # Panics
+///
+/// If `mode` is not a screen mode agon-vdp has.
+pub fn run(mut vdp: RustyVdp<HostHAL>, mode: Option<u8>) -> ! {
+    boot(&mut vdp, video_mode(mode));
+    serve(vdp, mode)
+}
+
+/// Screen mode `mode` (not a legacy one: the VDP boots without them).
+fn video_mode(mode: Option<u8>) -> Option<VideoMode> {
+    mode.map(|n| VideoMode::by_number(n, false).unwrap_or_else(|| panic!("no screen mode {n}")))
+}
+
+/// [`RustyVdp::boot_in_mode`] `mode`, or [`RustyVdp::boot`] if `None`.
+fn boot(vdp: &mut RustyVdp<HostHAL>, mode: Option<VideoMode>) {
+    match mode {
+        Some(mode) => vdp.boot_in_mode(mode),
+        None => vdp.boot(),
+    }
 }
 
 /// HAL running on the host operating system.

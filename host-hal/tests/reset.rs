@@ -15,9 +15,13 @@ const GENERAL_POLL: [u8; 4] = [23, 0, 0x80, 1];
 const GP_REPLY: [u8; 13] = [0x80, 1, 1, 0x86, 8, 128, 2, 224, 1, 80, 60, 16, 0];
 
 fn start_vdp() -> HostHALConnector {
+    start_vdp_in(None)
+}
+
+fn start_vdp_in(mode: Option<u8>) -> HostHALConnector {
     let (hal, mos) = HostHAL::with_connector();
     let vdp = RustyVdp::with_hal(hal);
-    thread::spawn(move || host_hal::run(vdp));
+    thread::spawn(move || host_hal::run(vdp, mode));
     mos
 }
 
@@ -97,6 +101,22 @@ fn reset_starts_again_from_power_on() {
     wait_for_screen(&mos, &[banner]);
     // MOS's handshake again, answered with mode 0's information.
     handshake(&mos);
+    assert_quiet(&mos);
+}
+
+#[test]
+fn reset_boots_again_in_the_mode_run_was_given() {
+    // The general poll's answer with mode 8's information: 320x240,
+    // 40x30 characters, 64 colours.
+    const GP_REPLY_MODE_8: [u8; 13] = [0x80, 1, 1, 0x86, 8, 64, 1, 240, 0, 40, 30, 64, 8];
+    let mos = start_vdp_in(Some(8));
+    send(&mos, &GENERAL_POLL);
+    assert_eq!(receive(&mos.vdp_serial_rx, 13), GP_REPLY_MODE_8);
+    // In another mode when reset, and booted in mode 8 again.
+    send(&mos, &[22, 1]);
+    reset(&mos);
+    send(&mos, &GENERAL_POLL);
+    assert_eq!(receive(&mos.vdp_serial_rx, 13), GP_REPLY_MODE_8);
     assert_quiet(&mos);
 }
 

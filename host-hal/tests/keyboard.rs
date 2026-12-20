@@ -15,7 +15,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 fn start_vdp() -> HostHALConnector {
     let (hal, mos) = HostHAL::with_connector();
     let vdp = RustyVdp::with_hal(hal);
-    thread::spawn(move || host_hal::run(vdp));
+    thread::spawn(move || host_hal::run(vdp, None));
     for b in [23, 0, 0x80, 1] {
         mos.vdp_serial_tx.send(b).unwrap();
     }

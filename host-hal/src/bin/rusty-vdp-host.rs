@@ -39,7 +39,7 @@ fn main() -> ExitCode {
     debug_log!(vdp, "DBGSerial OK\r\n");
     vdp.boot();
     let refresh_hz = vdp.mode().modeline.refresh_hz();
-    thread::spawn(move || host_hal::serve(vdp));
+    thread::spawn(move || host_hal::serve(vdp, None));
 
     let mut ok = true;
 
