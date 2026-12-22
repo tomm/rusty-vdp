@@ -37,7 +37,7 @@ use vdp_core::audio::AudioSource;
 use vdp_core::keyboard::Input;
 pub use vdp_core::keyboard::{KeyEvent, KeyboardState, Leds};
 pub use vdp_core::mouse::{MouseCommand, MouseReport};
-use vdp_core::video::{HwSprite, PaletteBand, Rgb222, VideoError, VideoMode};
+use vdp_core::video::{HwSprite, PaletteBand, Rgb222, VideoError, VideoFrame, VideoMode};
 use vdp_core::{Hal, RustyVdp};
 
 /// The host side of a [`HostHAL`]: what the VDP's hardware is wired to.
@@ -427,6 +427,10 @@ impl Hal for HostHAL {
     fn video_swap_buffers(&mut self) {
         self.check_reset();
         self.video.swap_buffers();
+    }
+
+    fn video_frame(&self) -> Option<VideoFrame> {
+        self.video.frame()
     }
 
     fn video_write_span(&mut self, x: u16, y: u16, pixels: &[u8]) {

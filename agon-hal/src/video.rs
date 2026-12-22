@@ -19,10 +19,17 @@
 //! an interrupt at the end of every [`HALF`] rows renders the next rows into
 //! the half just shown, through lookup tables from packed pixels to
 //! signals. So the hardware palette applies to what is already on screen,
-//! and a double- or quad-scanned row is rendered once. The interrupt runs
-//! on core 1, so this rendering runs alongside the VDU loop (core 0)
-//! rather than preempting it; at level 3 it preempts audio, also on core 1,
-//! whose interrupt is at level 1.
+//! and a double- or quad-scanned row is rendered once.
+//!
+//! The first rows of a frame are rendered at the end of the blanking, not
+//! straight after the last rows of the frame before. So a frame begins, for
+//! the VDU loop ([`Video::frame`], [`Video::swap_buffers`]), as soon as all
+//! of the last one is in the line buffers, and it then has most of the
+//! blanking to change any row, the first ones included.
+//!
+//! The interrupt runs on core 1, so this rendering runs alongside the VDU
+//! loop (core 0) rather than preempting it; at level 3 it preempts audio,
+//! also on core 1, whose interrupt is at level 1.
 //!
 //! The interrupt is an IRAM one (`ESP_INTR_FLAG_IRAM`), as vdp-gl's, so the
 //! picture goes on while flash is written (firmware updates), when the
@@ -54,14 +61,15 @@ use esp_idf_svc::hal::i2s::I2S1;
 use esp_idf_svc::sys::{
     ESP_INTR_FLAG_IRAM, ESP_INTR_FLAG_LEVEL3, ESP_OK, I2S1O_DATA_OUT0_IDX, esp_err_t,
     esp_intr_alloc, esp_intr_free, esp_ipc_call_blocking, esp_rom_gpio_connect_out_signal,
-    esp_rom_gpio_pad_select_gpio, gpio_mode_t_GPIO_MODE_OUTPUT, gpio_set_direction, intr_handle_t,
-    periph_interrupt_t_ETS_I2S1_INTR_SOURCE, periph_module_disable, periph_module_enable,
-    periph_module_t_PERIPH_I2S1_MODULE,
+    esp_rom_gpio_pad_select_gpio, esp_timer_get_time, gpio_mode_t_GPIO_MODE_OUTPUT,
+    gpio_set_direction, intr_handle_t, periph_interrupt_t_ETS_I2S1_INTR_SOURCE,
+    periph_module_disable, periph_module_enable, periph_module_t_PERIPH_I2S1_MODULE,
 };
 
 use vdp_core::packed;
 use vdp_core::video::{
-    HwSprite, PaletteBand, Rgb222, VideoError, VideoMode, bits_per_pixel, clip_copy, clip_rect,
+    HwSprite, PaletteBand, Rgb222, VideoError, VideoFrame, VideoMode, bits_per_pixel, clip_copy,
+    clip_rect,
 };
 
 use crate::i2s::DmaDescriptor;
@@ -253,6 +261,8 @@ impl Bands {
 struct Shared {
     width: usize,
     height: usize,
+    /// Rows a frame lasts, with the blanking.
+    total: usize,
     bpp: u8,
     scans: usize,
     descriptors: *const DmaDescriptor,
@@ -264,8 +274,12 @@ struct Shared {
     shown: AtomicUsize,
     /// Switch `shown` at the start of the next frame.
     swap_pending: AtomicBool,
-    /// Frames begun, counted when the first row of each is rendered.
+    /// Frames begun (in any mode), counted when nothing more of the one
+    /// before is to be rendered: its last [`HALF`] rows are still to be
+    /// sent, from the line buffers.
     frames: AtomicU32,
+    /// When the last of them began: [`time_us`], set just after `frames`.
+    frame_start: AtomicU32,
     /// [`packed::signal_table`] for the hardware palette.
     table: UnsafeCell<[u32; 512]>,
     /// Signal byte for a black pixel, with idle syncs.
@@ -453,9 +467,20 @@ impl Shared {
     }
 }
 
-/// I2S1 interrupt: a row whose number is one less than a multiple of
-/// [`HALF`] has been sent, so its half of the line buffers is free: render
-/// the rows due in it next.
+/// The time in microseconds, wrapping every 71 minutes. Always inlined, as
+/// the interrupt handler uses it: `esp_timer_get_time` is in IRAM
+/// (`CONFIG_ESP_TIMER_IN_IRAM`, on by default).
+#[inline(always)]
+fn time_us() -> u32 {
+    // SAFETY: esp_timer runs from startup; this only reads it.
+    unsafe { esp_timer_get_time() as u32 }
+}
+
+/// I2S1 interrupt: a row [`raises_interrupt`] picks has been sent, so its
+/// half of the line buffers is free: render the rows due in it next, which
+/// are sent after the next [`HALF`] rows. At the end of the screen that is
+/// the blanking, so a frame begins instead, and its first rows are rendered
+/// when they are due.
 #[unsafe(link_section = ".iram1.video_isr")]
 unsafe extern "C" fn isr(arg: *mut c_void) {
     use reg::*;
@@ -474,20 +499,43 @@ unsafe extern "C" fn isr(arg: *mut c_void) {
         let desc = read(OUT_EOF_DES_ADDR) as usize;
         let index = (desc - s.descriptors as usize) / core::mem::size_of::<DmaDescriptor>();
 
-        // Visible rows have two descriptors per scan.
-        let y = index / 2 / s.scans;
-        let first = (y + 1 + HALF) % s.height;
+        // Visible rows have two descriptors per scan, blank ones one.
+        let visible = 2 * s.scans * s.height;
+        let y = if index < visible {
+            index / 2 / s.scans
+        } else {
+            s.height + (index - visible) / s.scans
+        };
 
-        if first == 0 {
+        let mut first = y + 1 + HALF;
+        if first == s.height {
             if s.swap_pending.swap(false, Ordering::Acquire) {
                 s.shown.fetch_xor(1, Ordering::Relaxed);
             }
             s.frames.fetch_add(1, Ordering::Release);
+            s.frame_start.store(time_us(), Ordering::Release);
+            return;
+        }
+
+        if first >= s.total {
+            first -= s.total;
         }
 
         s.in_isr.store(true, Ordering::SeqCst);
         s.render_rows(first..first + HALF);
         s.in_isr.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Whether the end of row `y` raises the interrupt, in a mode of `height`
+/// visible rows and `total` with the blanking: every [`HALF`] rows, in step
+/// with the visible ones, but not in the blanking until the next frame's
+/// first rows are due. More than [`HALF`] rows must be blank.
+fn raises_interrupt(y: usize, height: usize, total: usize) -> bool {
+    if y < height - 1 {
+        (y + 1).is_multiple_of(HALF)
+    } else {
+        y + 1 == total - HALF || y + 1 == total
     }
 }
 
@@ -578,6 +626,9 @@ impl Scanout {
 pub struct Video {
     pins: VgaPins,
     scanout: Option<Scanout>,
+    /// Frames begun when output last stopped, for the next mode to count
+    /// on from.
+    frames: u32,
 }
 
 impl Video {
@@ -585,6 +636,7 @@ impl Video {
         Video {
             pins,
             scanout: None,
+            frames: 0,
         }
     }
 
@@ -596,16 +648,19 @@ impl Video {
         let m = &mode.modeline;
         let width = usize::from(m.h_visible);
         let height = usize::from(m.v_visible);
+        let total = m.v_total() as usize;
         let line = m.h_total() as usize;
         let bpp = bits_per_pixel(mode.info.colours);
 
         // DMA lengths must be whole words (the x ^ 2 byte order needs it
         // too), rendering is in whole bytes of pixels, and rows map onto
-        // the line buffers the same way every frame.
+        // the line buffers the same way every frame. The blanking must be
+        // long enough for `raises_interrupt`.
         if !width.is_multiple_of(8)
             || !line.is_multiple_of(4)
             || line >= 4096
             || !height.is_multiple_of(LINE_BUFFERS)
+            || total <= height + HALF
         {
             return Err(VideoError::Unsupported);
         }
@@ -640,11 +695,11 @@ impl Video {
             blank_vsync[x ^ 2] = sync_bits(hsync, true);
         }
 
-        // Descriptors: visible lines are line buffer + blanking tail, the
-        // tail of the last scan of every HALF-th row raising the interrupt;
-        // other lines are one whole blank line.
+        // Descriptors: visible lines are line buffer + blanking tail, other
+        // lines one whole blank line. The end of a row's last scan may raise
+        // the interrupt.
         let scans = usize::from(m.scan);
-        let blank_lines = (m.v_total() as usize) - height;
+        let blank_lines = total - height;
         let count = scans * (2 * height + blank_lines);
         let mut descriptors =
             CapsBuffer::<DmaDescriptor>::dma(count).ok_or(VideoError::OutOfMemory)?;
@@ -653,10 +708,10 @@ impl Video {
         let v_sync_end = v_sync_start + usize::from(m.v_sync);
         let mut d = 0;
 
-        for y in 0..m.v_total() as usize {
+        for y in 0..total {
             for scan in 0..scans {
+                let eof = scan == scans - 1 && raises_interrupt(y, height, total);
                 if y < height {
-                    let eof = scan == scans - 1 && (y + 1) % HALF == 0;
                     let buf = lines[y % LINE_BUFFERS].as_ptr().cast::<u8>();
                     descriptors[d].set(buf, width, false);
                     descriptors[d + 1].set(blank[width..].as_ptr(), line - width, eof);
@@ -667,7 +722,7 @@ impl Video {
                     } else {
                         &blank
                     };
-                    descriptors[d].set(b.as_ptr(), line, false);
+                    descriptors[d].set(b.as_ptr(), line, eof);
                     d += 1;
                 }
             }
@@ -698,6 +753,7 @@ impl Video {
         let shared = InternalBox::new(Shared {
             width,
             height,
+            total,
             bpp,
             scans,
             descriptors: descriptors.as_ptr(),
@@ -705,7 +761,8 @@ impl Video {
             rows: [rows0, rows1],
             shown: AtomicUsize::new(0),
             swap_pending: AtomicBool::new(false),
-            frames: AtomicU32::new(0),
+            frames: AtomicU32::new(self.frames),
+            frame_start: AtomicU32::new(time_us()),
             table: UnsafeCell::new([0; 512]),
             idle,
             bands: AtomicPtr::new(ptr::null_mut()),
@@ -779,6 +836,7 @@ impl Video {
                 stop_i2s();
             }
 
+            self.frames = s.shared.frames.load(Ordering::Acquire);
             drop(s);
         }
     }
@@ -864,8 +922,33 @@ impl Video {
         r
     }
 
+    /// The frame on screen, and how long ago it began (see
+    /// [`Shared::frames`]).
+    pub fn frame(&self) -> VideoFrame {
+        let Some(s) = self.scanout.as_ref().map(|s| &s.shared) else {
+            return VideoFrame {
+                count: self.frames,
+                elapsed: Duration::ZERO,
+            };
+        };
+
+        // If a frame begins meanwhile, read both again. The handler sets
+        // the count first, so the start is at worst the last frame's: this
+        // frame then seems overdue, not one that has just begun.
+        loop {
+            let count = s.frames.load(Ordering::Acquire);
+            let start = s.frame_start.load(Ordering::Acquire);
+            if s.frames.load(Ordering::Acquire) == count {
+                return VideoFrame {
+                    count,
+                    elapsed: Duration::from_micros(time_us().wrapping_sub(start).into()),
+                };
+            }
+        }
+    }
+
     /// Show the buffer drawn into (if double buffered) at the next frame,
-    /// and wait for it to start.
+    /// and wait for it to begin.
     pub fn swap_buffers(&mut self) {
         let Some(s) = self.scanout.as_mut() else {
             return;

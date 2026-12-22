@@ -434,6 +434,9 @@ impl<H: Hal> RustyVdp<H> {
             return true;
         }
 
+        // Vsync callbacks are held off, so nothing waits for a frame.
+        self.hal.set_precise_timeouts(false);
+
         let now = Instant::now();
         let mut timeout = COMMS_TIMEOUT.min(self.terminal_tick(now));
 

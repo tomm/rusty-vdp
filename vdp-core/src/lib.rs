@@ -74,7 +74,7 @@ use palette::Palette;
 use protocol::{COMMS_TIMEOUT, PACKET_FLAG, PACKET_GP, PACKET_MODE, VDU_SYS};
 use text::{CursorFlash, TextContext};
 use vdu_buffered::{CALLBACK_SENDING_VDPP, CALLBACK_SENT_VDPP, CALLBACK_VSYNC};
-use video::{HwSprite, PaletteBand, Rgb222, VideoError, VideoMode};
+use video::{HwSprite, PaletteBand, Rgb222, VideoError, VideoFrame, VideoMode};
 
 pub use zdi::ZdiOp;
 
@@ -140,6 +140,13 @@ pub trait Hal: Sized {
     /// (with flow control) MOS is held back while output is paused. `None`
     /// if nothing arrived in time.
     fn read_user_input(&mut self, timeout: Duration) -> Option<Input>;
+
+    /// Whether [`Hal::read_input`] and [`Hal::read_user_input`] should end
+    /// their timeouts promptly, even if that means polling: on while the
+    /// VDP waits for a frame to start. Otherwise they may be late, by as
+    /// much as a tick of the HAL's scheduler. Called often, so should be
+    /// quick. The default does nothing, for HALs that are always prompt.
+    fn set_precise_timeouts(&mut self, _on: bool) {}
 
     /// Copy VDPSerial bytes that have already arrived into `buf`, without
     /// waiting, and return how many: a fast path for bulk transfers, which
@@ -223,10 +230,22 @@ pub trait Hal: Sized {
     fn video_set_hw_sprites(&mut self, sprites: &[HwSprite]);
 
     /// Show what has been drawn: in a double-buffered mode, swap the
-    /// buffers at the next vertical blank, then continue drawing into the
-    /// other one (with the old contents); otherwise wait for the next
-    /// vertical blank.
+    /// buffers at the start of the next frame, then continue drawing into
+    /// the other one (with the old contents); otherwise wait for the next
+    /// frame to start. A frame starts once all of the last one has been
+    /// read from the framebuffer, as [`Hal::video_frame`]: on the Agon,
+    /// while its last few rows are still being sent, before the vertical
+    /// blank.
     fn video_swap_buffers(&mut self);
+
+    /// Which frame the screen is on, and how long ago it started: the same
+    /// moment [`Hal::video_swap_buffers`] waits for. Vsync callbacks, the
+    /// frame counter and waits for frames go by it. `None` (the default)
+    /// if the HAL does not know: frames are then timed from the mode's
+    /// refresh rate.
+    fn video_frame(&self) -> Option<VideoFrame> {
+        None
+    }
 
     /// Write `pixels` (pixel values) to the framebuffer being drawn into,
     /// starting at `(x, y)` and running right along row `y`. Pixels off
@@ -461,8 +480,9 @@ pub struct RustyVdp<H: Hal> {
     variables: HashMap<u16, u16>,
     /// The real-time clock.
     rtc: rtc::Rtc,
-    /// When the next frame starts, for vsync callbacks.
-    next_vsync: Instant,
+    /// The frame (as [`VideoFrame::count`]) the vsync callbacks were last
+    /// called for; `None` while there are none.
+    vsync_frame: Option<u32>,
     /// Terminal mode (`VDU 23, 0, &FF`).
     terminal_state: vdu_terminal::TerminalState,
     /// The terminal, while enabled or suspended. Boxed: the firmware's
@@ -482,10 +502,13 @@ pub struct RustyVdp<H: Hal> {
     events: Vec<events::Event>,
     /// The keyboard layout's MOS region number (agon-vdp's `kbRegion`).
     kb_region: u8,
-    /// The frame counter (VDU variables `&20`-`&21`): `frame_base` frames
-    /// had passed at `frame_epoch`.
-    frame_epoch: Instant,
-    frame_base: u32,
+    /// The frame counter (VDU variables `&20`-`&21`), less the current
+    /// [`VideoFrame::count`].
+    frame_offset: u32,
+    /// For HALs without [`Hal::video_frame`]: frame `timed_frame` started
+    /// at `timed_frame_start`.
+    timed_frame: u32,
+    timed_frame_start: Instant,
 }
 
 /// Where VDP packets go (agon-vdp's output stream).
@@ -560,7 +583,7 @@ impl<H: Hal> RustyVdp<H> {
             original_output: Output::Serial,
             variables: HashMap::new(),
             rtc,
-            next_vsync: Instant::now(),
+            vsync_frame: None,
             terminal_state: vdu_terminal::TerminalState::Disabled,
             terminal: None,
             terminal_next_blink: Instant::now(),
@@ -569,8 +592,9 @@ impl<H: Hal> RustyVdp<H> {
             ttxt_mode: false,
             events: Vec::new(),
             kb_region: 0,
-            frame_epoch: Instant::now(),
-            frame_base: 0,
+            frame_offset: 0,
+            timed_frame: 0,
+            timed_frame_start: Instant::now(),
         }
     }
 
@@ -658,8 +682,7 @@ impl<H: Hal> RustyVdp<H> {
         self.hide_sprites();
         self.hal.video_set_mode(&mode)?;
 
-        // Frames so far were at the old mode's rate.
-        self.set_frame_counter(self.frame_counter());
+        self.restart_frame_timing();
         self.mode = mode;
 
         // FabGL's paint state starts again (`resetPaintState`), then
@@ -783,7 +806,9 @@ impl<H: Hal> RustyVdp<H> {
             timeout = timeout.min(CURSOR_IDLE);
         }
 
-        if let Some(t) = self.vsync_deadline(now) {
+        let vsync = self.vsync_deadline();
+        self.hal.set_precise_timeouts(vsync.is_some());
+        if let Some(t) = vsync {
             timeout = timeout.min(t);
         }
 
@@ -830,25 +855,21 @@ impl<H: Hal> RustyVdp<H> {
     }
 
     /// Call the vsync callbacks if a frame has started since the last
-    /// call, and return how long until the next frame starts (`None` if
-    /// there are no vsync callbacks). Frames are timed from the mode's
-    /// refresh rate.
-    pub(crate) fn vsync_deadline(&mut self, now: Instant) -> Option<Duration> {
+    /// call (once, however many have), and return how long until the next
+    /// frame starts (`None` if there are no vsync callbacks).
+    pub(crate) fn vsync_deadline(&mut self) -> Option<Duration> {
         if self.buffers.callbacks(CALLBACK_VSYNC).is_empty() {
-            self.next_vsync = now;
+            self.vsync_frame = None;
             return None;
         }
 
-        if now >= self.next_vsync {
-            let frame = self.frame_duration();
-            self.next_vsync += frame;
-            if self.next_vsync <= now {
-                self.next_vsync = now + frame;
-            }
+        let frame = self.current_frame().count;
+        // A first callback waits for the next frame, as in agon-vdp.
+        if self.vsync_frame.replace(frame).is_some_and(|f| f != frame) {
             self.call_callbacks(CALLBACK_VSYNC);
         }
 
-        Some(self.next_vsync.saturating_duration_since(Instant::now()))
+        Some(self.time_to_frame(frame.wrapping_add(1)))
     }
 
     /// Read the next VDPSerial byte, waiting at most `timeout`. Key events
@@ -1151,6 +1172,9 @@ pub(crate) mod tests {
         bands: Vec<(u16, Vec<Rgb222>)>,
         hw_sprites: Vec<HwSprite>,
         swaps: usize,
+        /// The frame on screen; `None` to leave the VDP to time them.
+        pub(crate) frame: Option<VideoFrame>,
+        pub(crate) precise_timeouts: bool,
         /// Fail to set modes this wide, as if out of memory.
         refuse_width: Option<u16>,
         audio_started: bool,
@@ -1368,6 +1392,14 @@ pub(crate) mod tests {
         fn video_swap_buffers(&mut self) {
             self.swaps += 1;
             self.drawing = self.shown();
+        }
+
+        fn video_frame(&self) -> Option<VideoFrame> {
+            self.frame
+        }
+
+        fn set_precise_timeouts(&mut self, on: bool) {
+            self.precise_timeouts = on;
         }
 
         fn video_write_span(&mut self, x: u16, y: u16, pixels: &[u8]) {
@@ -3390,6 +3422,82 @@ pub(crate) mod tests {
 
         vdp.process_next();
         assert_eq!(vdp.text.paged_mode, text::PAGED_DISABLED);
+    }
+
+    /// Put the screen on frame `count`, `ms` milliseconds into it.
+    fn set_frame(vdp: &mut RustyVdp<TestHal>, count: u32, ms: u64) {
+        vdp.hal().frame = Some(VideoFrame {
+            count,
+            elapsed: Duration::from_millis(ms),
+        });
+    }
+
+    #[test]
+    fn vsync_callbacks_follow_the_screen() {
+        let mut vdp = booted_vdp(&[]);
+        vdp.write_vdu(&[23, 1, 0]); // No cursor.
+        assert_eq!(vdp.vsync_deadline(), None);
+
+        // Called at the start of the next frame, not at once.
+        set_frame(&mut vdp, u32::MAX, 4);
+        vdp.write_vdu(&bwrite(1, b"V"));
+        vdp.write_vdu(&buf(1, 0x50, &[0, 0]));
+        let left = vdp.vsync_deadline().unwrap();
+        assert_eq!(left, vdp.frame_duration() - Duration::from_millis(4));
+        assert_eq!(first_line(&mut vdp), "");
+
+        // The count wraps.
+        set_frame(&mut vdp, 0, 0);
+        assert_eq!(vdp.vsync_deadline(), Some(vdp.frame_duration()));
+        vdp.vsync_deadline();
+        assert_eq!(first_line(&mut vdp), "V");
+
+        // Late: keep looking, but it is not here yet.
+        set_frame(&mut vdp, 0, 30);
+        let left = vdp.vsync_deadline().unwrap();
+        assert!(!left.is_zero() && left < Duration::from_millis(1));
+        assert_eq!(first_line(&mut vdp), "V");
+
+        // Once for several frames missed.
+        set_frame(&mut vdp, 3, 0);
+        vdp.process_next();
+        assert_eq!(first_line(&mut vdp), "VV");
+        assert!(vdp.hal().precise_timeouts);
+
+        vdp.write_vdu(&buf(1, 0x51, &[0, 0]));
+        vdp.process_next();
+        assert!(!vdp.hal().precise_timeouts);
+    }
+
+    #[test]
+    fn waits_for_frames_follow_the_screen() {
+        let mut vdp = booted_vdp(&[]);
+        set_frame(&mut vdp, 100, 10);
+
+        // The counter: set to 7, then two frames on.
+        vdp.write_vdu(&[23, 0, 0xF8, 0x20, 0x10, 7, 0]);
+        vdp.write_vdu(&[23, 0, 0xF8, 0x21, 0x10, 0, 0]);
+        set_frame(&mut vdp, 102, 0);
+        assert_eq!(vdp.vdp_variable(0x1020), Some(9));
+
+        // Wait for 2 frames, leaving VDPSerial unread.
+        vdp.write_vdu(&[23, 0, 0xF8, 0x23, 0x10, 2, 0]);
+        vdp.hal().vdp_rx.extend(b"A");
+        set_frame(&mut vdp, 103, 0);
+        vdp.process_next();
+        assert_eq!(vdp.vdp_variable(0x1023), Some(1));
+        assert_eq!(first_line(&mut vdp), "");
+        assert!(vdp.hal().precise_timeouts);
+
+        set_frame(&mut vdp, 104, 0);
+        process_all(&mut vdp, 100);
+        assert_eq!(vdp.vdp_variable(0x1023), Some(0));
+        assert_eq!(first_line(&mut vdp), "A");
+        assert!(!vdp.hal().precise_timeouts);
+
+        // The counter goes on through a mode change.
+        vdp.write_vdu(&[22, 8]);
+        assert_eq!(vdp.vdp_variable(0x1020), Some(11));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use vdp_core::font::AGON_FONT;
 use vdp_core::video::{
-    HwSprite, PaletteBand, Rgb222, VideoMode, band_for_row, clip_copy, clip_rect,
+    HwSprite, PaletteBand, Rgb222, VideoFrame, VideoMode, band_for_row, clip_copy, clip_rect,
 };
 
 /// A complete frame as scanned out: `width` x `height` pixels, row-major,
@@ -101,8 +101,10 @@ struct Screen {
     bands: Vec<(u16, Vec<Rgb222>)>,
     /// Drawn over each frame as it is sent.
     hw_sprites: Vec<HwSprite>,
-    /// Frames scanout has taken of this mode.
-    scans: u64,
+    /// Frames scanout has taken, in any mode.
+    scans: u32,
+    /// When it took the last of them (or this mode started).
+    last_scan: Instant,
 }
 
 impl Screen {
@@ -119,6 +121,7 @@ impl Screen {
             bands: self.bands.clone(),
             hw_sprites: self.hw_sprites.clone(),
             scans: self.scans,
+            last_scan: self.last_scan,
         }
     }
 
@@ -166,7 +169,10 @@ impl Video {
         let size = usize::from(width) * usize::from(height);
         let colours = mode.info.colours;
 
-        *self.lock() = Some(Screen {
+        let mut screen = self.lock();
+        let scans = screen.as_ref().map_or(0, |s| s.scans);
+
+        *screen = Some(Screen {
             width,
             height,
             frame_period_us: modeline.frame_period_us(),
@@ -179,7 +185,8 @@ impl Video {
             },
             bands: Vec::new(),
             hw_sprites: Vec::new(),
-            scans: 0,
+            scans,
+            last_scan: Instant::now(),
         });
     }
 
@@ -227,6 +234,15 @@ impl Video {
             .wait_timeout_while(guard, VBLANK_TIMEOUT, |screen| {
                 screen.as_ref().is_some_and(|s| s.scans == scans)
             });
+    }
+
+    /// The frame scanout has last taken, and how long ago; `None` before
+    /// the first mode.
+    pub(crate) fn frame(&self) -> Option<VideoFrame> {
+        self.lock().as_ref().map(|s| VideoFrame {
+            count: s.scans,
+            elapsed: s.last_scan.elapsed(),
+        })
     }
 
     pub(crate) fn write_span(&self, x: u16, y: u16, pixels: &[u8]) {
@@ -320,7 +336,8 @@ fn scanout(shared: Weak<Shared>, tx: Sender<Frame>) {
             .unwrap_or_else(|e| e.into_inner())
             .as_mut()
             .map(|s| {
-                s.scans += 1;
+                s.scans = s.scans.wrapping_add(1);
+                s.last_scan = Instant::now();
                 s.snapshot()
             });
 

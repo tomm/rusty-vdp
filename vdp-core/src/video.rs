@@ -6,6 +6,7 @@
 //! [`crate::palette`].
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::buffers::Block;
 use crate::protocol::ModeInfo;
@@ -69,6 +70,16 @@ pub const DEFAULT_PALETTE_64: [Rgb222; 64] = {
 
     palette
 };
+
+/// The frame a screen is on (see [`Hal::video_frame`](crate::Hal::video_frame)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoFrame {
+    /// Frames started so far. It carries on through mode changes, and
+    /// wraps.
+    pub count: u32,
+    /// How long ago the last of them started.
+    pub elapsed: Duration,
+}
 
 /// Video signal timing, as in a FabGL modeline.
 ///

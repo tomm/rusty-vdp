@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::keyboard::vk;
 use crate::protocol::COMMS_TIMEOUT;
+use crate::video::VideoFrame;
 use crate::{Hal, RustyVdp};
 
 /// What the VDU command processor is doing (agon-vdp's
@@ -20,8 +21,9 @@ use crate::{Hal, RustyVdp};
 pub(crate) enum ProcessorState {
     /// Processing commands.
     Active,
-    /// Waiting for frames to pass, until the given time.
-    WaitingUntil(Instant),
+    /// Waiting for frames to pass, until the given one starts (as
+    /// [`VideoFrame::count`]).
+    WaitingForFrame(u32),
     /// Paused in paged mode, until Shift or Escape is pressed.
     PagedModePaused,
     /// Paused while Ctrl and Shift are held.
@@ -32,6 +34,16 @@ pub(crate) enum ProcessorState {
 /// again (agon-vdp's idle frame count).
 const IDLE_FRAMES: u32 = 3;
 
+/// How often to look for a frame that is due but has not started: the
+/// screen's real refresh rate is not quite the mode's nominal one.
+const FRAME_POLL: Duration = Duration::from_micros(20);
+
+/// How many frames after frame `now` frame `count` starts, 0 if it has.
+/// Counts wrap, so one far enough ahead is one that has passed.
+pub(crate) fn frames_left(now: u32, count: u32) -> u32 {
+    (count.wrapping_sub(now) as i32).max(0) as u32
+}
+
 impl<H: Hal> RustyVdp<H> {
     pub(crate) fn processor_active(&self) -> bool {
         self.processor_state == ProcessorState::Active
@@ -40,6 +52,51 @@ impl<H: Hal> RustyVdp<H> {
     /// How long a frame lasts in the current mode.
     pub(crate) fn frame_duration(&self) -> Duration {
         Duration::from_secs_f64(1.0 / self.mode.modeline.refresh_hz())
+    }
+
+    /// The frame the screen is on: the HAL's, or timed from the mode's
+    /// refresh rate if it does not know.
+    pub(crate) fn current_frame(&self) -> VideoFrame {
+        self.hal.video_frame().unwrap_or_else(|| {
+            let period = self.frame_duration().as_nanos();
+            let elapsed = self.timed_frame_start.elapsed().as_nanos();
+
+            VideoFrame {
+                count: self.timed_frame.wrapping_add((elapsed / period) as u32),
+                elapsed: Duration::from_nanos((elapsed % period) as u64),
+            }
+        })
+    }
+
+    /// How long until frame `count` starts, zero if it has. Never zero if
+    /// it has not, even if it is late.
+    pub(crate) fn time_to_frame(&self, count: u32) -> Duration {
+        let now = self.current_frame();
+        let frames = frames_left(now.count, count);
+        if frames == 0 {
+            return Duration::ZERO;
+        }
+
+        (self.frame_duration() * frames)
+            .saturating_sub(now.elapsed)
+            .max(FRAME_POLL)
+    }
+
+    /// The state of waiting for `frames` more frames to start: none if 0.
+    pub(crate) fn wait_for_frames(&self, frames: u8) -> ProcessorState {
+        if frames == 0 {
+            return ProcessorState::Active;
+        }
+
+        let count = self.current_frame().count;
+        ProcessorState::WaitingForFrame(count.wrapping_add(frames.into()))
+    }
+
+    /// Before a mode change: frames so far, if timed here, were at the old
+    /// mode's rate.
+    pub(crate) fn restart_frame_timing(&mut self) {
+        self.timed_frame = self.current_frame().count;
+        self.timed_frame_start = Instant::now();
     }
 
     fn shift_pressed(&mut self) -> bool {
@@ -72,9 +129,8 @@ impl<H: Hal> RustyVdp<H> {
             if self.shift_pressed() {
                 self.set_processor_state(ProcessorState::CtrlShiftPaused);
             } else if self.text.cursor_ctrl_pause_frames > 0 {
-                let frames = u32::from(self.text.cursor_ctrl_pause_frames);
-                let until = Instant::now() + self.frame_duration() * frames;
-                self.set_processor_state(ProcessorState::WaitingUntil(until));
+                let state = self.wait_for_frames(self.text.cursor_ctrl_pause_frames);
+                self.set_processor_state(state);
             }
         }
     }
@@ -121,12 +177,16 @@ impl<H: Hal> RustyVdp<H> {
             if let Some(t) = self.cursor_deadline(now) {
                 timeout = timeout.min(t);
             }
-            if let Some(t) = self.vsync_deadline(now) {
-                timeout = timeout.min(t);
+
+            let mut frame = self.vsync_deadline();
+            if let ProcessorState::WaitingForFrame(count) = self.processor_state {
+                let t = self.time_to_frame(count);
+                frame = Some(frame.map_or(t, |f| f.min(t)));
             }
 
-            if let ProcessorState::WaitingUntil(until) = self.processor_state {
-                timeout = timeout.min(until.saturating_duration_since(now));
+            self.hal.set_precise_timeouts(frame.is_some());
+            if let Some(t) = frame {
+                timeout = timeout.min(t);
             }
 
             if self.console_mode {
@@ -141,14 +201,16 @@ impl<H: Hal> RustyVdp<H> {
         let now = Instant::now();
         let resume = match self.processor_state {
             ProcessorState::Active => return,
-            ProcessorState::WaitingUntil(until) => now >= until,
+            ProcessorState::WaitingForFrame(count) => {
+                frames_left(self.current_frame().count, count) == 0
+            }
             ProcessorState::PagedModePaused => self.shift_pressed(),
             ProcessorState::CtrlShiftPaused => !(self.shift_pressed() && self.ctrl_pressed()),
         };
 
         if resume {
             self.resume_output();
-        } else if !matches!(self.processor_state, ProcessorState::WaitingUntil(_)) {
+        } else if !matches!(self.processor_state, ProcessorState::WaitingForFrame(_)) {
             // The cursor shows while paused.
             self.show_sprites();
             self.update_cursor(now);

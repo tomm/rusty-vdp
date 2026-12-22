@@ -25,7 +25,7 @@ use esp_idf_svc::hal::units::Hertz;
 use vdp_core::audio::AudioSource;
 use vdp_core::keyboard::{Input, KeyboardState};
 use vdp_core::mouse::MouseCommand;
-use vdp_core::video::{HwSprite, PaletteBand, Rgb222, VideoError, VideoMode};
+use vdp_core::video::{HwSprite, PaletteBand, Rgb222, VideoError, VideoFrame, VideoMode};
 use vdp_core::{Hal, ZdiOp};
 
 /// DBGSerial baud rate (agon-vdp's `SERIALBAUDRATE`).
@@ -67,6 +67,8 @@ pub struct AgonHAL {
     vdp_rx: [u8; VDP_SERIAL_READ_CHUNK],
     vdp_rx_pos: usize,
     vdp_rx_len: usize,
+    /// [`Hal::set_precise_timeouts`] is on.
+    precise_timeouts: bool,
     /// VGA output on I2S1.
     video: video::Video,
     /// PS/2 keyboard, through the ULP.
@@ -165,6 +167,7 @@ impl Hal for AgonHAL {
             vdp_rx: [0; VDP_SERIAL_READ_CHUNK],
             vdp_rx_pos: 0,
             vdp_rx_len: 0,
+            precise_timeouts: false,
         }
     }
 
@@ -231,7 +234,13 @@ impl Hal for AgonHAL {
             }
 
             let left = deadline.saturating_duration_since(Instant::now());
-            if let Some(b) = self.vdp_serial_read(left.min(KEYBOARD_POLL)) {
+            let wait = if self.precise_timeouts && left < KEYBOARD_POLL {
+                Duration::ZERO
+            } else {
+                left.min(KEYBOARD_POLL)
+            };
+
+            if let Some(b) = self.vdp_serial_read(wait) {
                 if cfg!(feature = "trace-vdpserial") {
                     write_all(&self.dbg_serial, format!("<{b:02x} ").as_bytes());
                 }
@@ -261,8 +270,21 @@ impl Hal for AgonHAL {
                 return None;
             }
 
-            std::thread::sleep(left.min(KEYBOARD_POLL));
+            if !self.precise_timeouts {
+                std::thread::sleep(left.min(KEYBOARD_POLL));
+            } else if left >= KEYBOARD_POLL {
+                // Until the next tick; `sleep` can take one more.
+                // SAFETY: called from a task, outside critical sections.
+                unsafe { esp_idf_svc::sys::vTaskDelay(1) };
+            }
         }
+    }
+
+    /// A wait for a UART or a sleep ends at a FreeRTOS tick, so up to
+    /// [`KEYBOARD_POLL`] late: when precise, the last part of a timeout is
+    /// spent polling.
+    fn set_precise_timeouts(&mut self, on: bool) {
+        self.precise_timeouts = on;
     }
 
     fn mouse_command(&mut self, command: MouseCommand) -> bool {
@@ -437,6 +459,10 @@ impl Hal for AgonHAL {
 
     fn video_swap_buffers(&mut self) {
         self.video.swap_buffers();
+    }
+
+    fn video_frame(&self) -> Option<VideoFrame> {
+        Some(self.video.frame())
     }
 
     fn video_write_span(&mut self, x: u16, y: u16, pixels: &[u8]) {

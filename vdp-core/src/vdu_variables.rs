@@ -3,12 +3,11 @@
 //! `setVariable`). Most can be set as well as read; setting one goes
 //! through the same code as the VDU command that sets it.
 
-use crate::paged::ProcessorState;
+use crate::paged::{ProcessorState, frames_left};
 use crate::text::Rect;
 use crate::vdu_buffered::TESTFLAG_AFFINE_TRANSFORM;
 use crate::video::Rgb222;
 use crate::{Hal, RustyVdp, mouse};
-use std::time::Instant;
 
 /// Logical colour `n`'s physical colour (0-63).
 const VDU_VAR_PALETTE: u16 = 0x200;
@@ -21,24 +20,21 @@ const VDU_VAR_MOUSE: u16 = 0x440;
 const VDU_VAR_MOUSE_END: u16 = 0x44A;
 
 impl<H: Hal> RustyVdp<H> {
-    /// Frames shown since the VDP started (or the counter was set).
+    /// Frames started since the VDP did (or the counter was set).
     pub(crate) fn frame_counter(&self) -> u32 {
-        let frames = self.frame_epoch.elapsed().as_secs_f64() / self.frame_duration().as_secs_f64();
-        self.frame_base.wrapping_add(frames as u32)
+        self.current_frame().count.wrapping_add(self.frame_offset)
     }
 
-    /// Count frames from `n` now (and in a new mode, at its rate).
-    pub(crate) fn set_frame_counter(&mut self, n: u32) {
-        self.frame_epoch = Instant::now();
-        self.frame_base = n;
+    /// Count frames from `n` now.
+    fn set_frame_counter(&mut self, n: u32) {
+        self.frame_offset = n.wrapping_sub(self.current_frame().count);
     }
 
     /// Frames still to wait for, if waiting (agon-vdp's `waitForFrames`).
     fn frames_to_wait(&self) -> u16 {
         match self.processor_state {
-            ProcessorState::WaitingUntil(until) => {
-                let left = until.saturating_duration_since(Instant::now());
-                (left.as_secs_f64() / self.frame_duration().as_secs_f64()).ceil() as u16
+            ProcessorState::WaitingForFrame(count) => {
+                frames_left(self.current_frame().count, count) as u16
             }
             _ => 0,
         }
@@ -206,13 +202,7 @@ impl<H: Hal> RustyVdp<H> {
             0x22 => self.text.cursor_ctrl_pause_frames = value as u8,
             0x23 => {
                 // A byte, as agon-vdp's `setWaitForFrames`.
-                let frames = u32::from(value as u8);
-                let state = if frames == 0 {
-                    ProcessorState::Active
-                } else {
-                    ProcessorState::WaitingUntil(Instant::now() + self.frame_duration() * frames)
-                };
-
+                let state = self.wait_for_frames(value as u8);
                 self.set_processor_state(state);
             }
             0x56 => self.legacy_modes = value != 0,
