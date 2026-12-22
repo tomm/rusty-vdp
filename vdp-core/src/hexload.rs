@@ -68,12 +68,14 @@ impl<H: Hal> RustyVdp<H> {
         // Under test, MOS never answering is a failure, not a hang.
         #[cfg(test)]
         let mut tries = 0;
+
         loop {
             #[cfg(test)]
             {
                 tries += 1;
                 assert!(tries < 100, "MOS never answered");
             }
+
             if let Some(b) = self.read_serial(COMMS_TIMEOUT) {
                 return b;
             }
@@ -109,9 +111,11 @@ impl<H: Hal> RustyVdp<H> {
             Some(input) => Some(input),
             None => self.hal.read_user_input(Duration::ZERO),
         };
+
         let Some(Input::Key(ev)) = input else {
             return false;
         };
+
         self.keyboard
             .decode(ev)
             .iter()
@@ -169,6 +173,7 @@ impl<H: Hal> Hexload<'_, H> {
                 let address = segment_address.wrapping_add(u32::from(h) << 8 | u32::from(l));
                 [u, h, l] = [(address >> 16) as u8, (address >> 8) as u8, address as u8];
             }
+
             // What MOS's checksum is to cancel out, for a data record.
             let mut ez80_sum =
                 Wrapping(1u8) + Wrapping(u) + Wrapping(h) + Wrapping(l) + Wrapping(byte_count);
@@ -180,10 +185,12 @@ impl<H: Hal> Hexload<'_, H> {
                         print_default_address = false;
                         no_start_record = true;
                     }
+
                     // Start of a data package, its full address and length.
                     for b in [1, u, h, l, byte_count] {
                         self.vdp.send_keycode_byte(b, true);
                     }
+
                     for _ in 0..byte_count {
                         let data = self.byte(true);
                         crc32_tmp.add(data);
@@ -191,34 +198,42 @@ impl<H: Hal> Hexload<'_, H> {
                         line_sum += Wrapping(data);
                         ez80_sum += Wrapping(data);
                     }
+
                     // MOS answers with the two's complement of the sum of
                     // what it received, and the line ends in its own.
                     ez80_sum += Wrapping(self.vdp.read_byte_b());
                     line_sum += Wrapping(self.byte(true));
+
                     if line_sum.0 != 0 || ez80_sum.0 != 0 {
                         error_count += Wrapping(1);
                     }
+
                     if u >= DEF_U_BYTE {
                         self.echo_checksum(line_sum.0, ez80_sum.0, retransmit);
                     } else {
                         self.print("!");
                     }
                 }
+
                 RECORD_SEGMENT => {
                     print_default_address = false;
                     segment_mode = true;
                     let hi = self.byte(true);
                     let lo = self.byte(true);
                     let checksum = self.byte(true);
+
                     line_sum += Wrapping(hi);
                     line_sum += Wrapping(lo);
                     line_sum += Wrapping(checksum);
+
                     segment_address = (u32::from(hi) << 8 | u32::from(lo)) << 4;
                     if line_sum.0 != 0 {
                         error_count += Wrapping(1);
                     }
+
                     // Only this line's checksum: nothing went to MOS.
                     self.echo_checksum(line_sum.0, 0, retransmit);
+
                     if no_start_record {
                         self.print(&format!("\r\nSegment address 0x{segment_address:06X}"));
                         segment_address += DEF_LOAD_ADDRESS;
@@ -226,10 +241,12 @@ impl<H: Hal> Hexload<'_, H> {
                     } else {
                         self.print(&format!("\r\nAddress 0x{segment_address:06X}\r\n"));
                     }
+
                     if segment_address < DEF_LOAD_ADDRESS {
                         self.print("ERROR: Address in ROM area\r\n");
                         rom_area = true;
                     }
+
                     ez80_sum.0 = 0;
                 }
                 RECORD_EOF => {
@@ -238,6 +255,7 @@ impl<H: Hal> Hexload<'_, H> {
                     done = true;
                     ez80_sum.0 = 0;
                 }
+
                 RECORD_LINEAR => {
                     // Only the U byte, for the following data records:
                     // the top byte of the 32-bit address is ignored.
@@ -247,9 +265,11 @@ impl<H: Hal> Hexload<'_, H> {
                     u = self.byte(true);
                     line_sum += Wrapping(u);
                     line_sum += Wrapping(self.byte(true));
+
                     if line_sum.0 != 0 {
                         error_count += Wrapping(1);
                     }
+
                     self.echo_checksum(line_sum.0, 0, retransmit);
                     if u >= DEF_U_BYTE {
                         self.print(&format!("\r\nAddress 0x{u:02X}0000\r\n"));
@@ -257,11 +277,13 @@ impl<H: Hal> Hexload<'_, H> {
                         self.print(&format!("\r\nERROR: Address 0x{u:02X}0000 in ROM area\r\n"));
                         rom_area = true;
                     }
+
                     ez80_sum.0 = 0;
                 }
                 RECORD_EXTENDED_MODE => {
                     ez80_sum.0 = 0;
                     self.byte(true);
+
                     if self.byte(true) == 0 {
                         extended_format = true;
                         crc32_target = self.uint32(true);
@@ -269,6 +291,7 @@ impl<H: Hal> Hexload<'_, H> {
                         self.print("Extended mode\r\n");
                     }
                 }
+
                 // Other (non-I32HEX) records are skipped.
                 _ => {}
             }
@@ -288,6 +311,7 @@ impl<H: Hal> Hexload<'_, H> {
                     retransmit = true;
                     crc32_tmp = crc32;
                 }
+
                 let crc = self.line_crc.calc();
                 self.vdp.hal.dbg_serial_write(&crc.to_le_bytes());
             }
@@ -307,9 +331,11 @@ impl<H: Hal> Hexload<'_, H> {
                 self.print(&format!("\r\n{} error(s)\r\n", error_count.0));
             }
         }
+
         if rom_area {
             self.print("\r\nHEX data overlapping ROM area, transfer unsuccessful\r\nERROR\r\n");
         }
+
         self.print("VDP done\r\n");
     }
 
@@ -323,9 +349,11 @@ impl<H: Hal> Hexload<'_, H> {
         if retransmit {
             self.print("R");
         }
+
         if ez80_sum != 0 {
             self.print("*");
         }
+
         self.print(if line_sum != 0 { "X" } else { "." });
     }
 
@@ -336,6 +364,7 @@ impl<H: Hal> Hexload<'_, H> {
             self.aborted = true;
             return 0;
         }
+
         self.vdp.hal.dbg_serial_read(OVERRUN_TIMEOUT).unwrap_or(0)
     }
 
@@ -355,6 +384,7 @@ impl<H: Hal> Hexload<'_, H> {
         if add_crc {
             self.line_crc.add(input);
         }
+
         if input.is_ascii_digit() {
             input - b'0'
         } else {
@@ -392,11 +422,13 @@ mod tests {
     /// (`acks`) to come once hexload starts reading it.
     fn vdp_with_hex(hex: &str, acks: &[u8]) -> RustyVdp<TestHal> {
         let mut vdp = booted_vdp(&[]);
+
         let hal = vdp.hal();
         hal.vdp_tx.clear();
         hal.dbg_serial.clear();
         hal.dbg_rx.extend(hex.bytes());
         hal.vdp_rx_later.extend(acks);
+
         vdp
     }
 
@@ -404,6 +436,7 @@ mod tests {
     fn sent(vdp: &mut RustyVdp<TestHal>) -> Vec<u8> {
         let tx = &vdp.hal().vdp_tx;
         assert!(tx.len().is_multiple_of(4), "{tx:?}");
+
         tx.chunks(4)
             .map(|p| {
                 assert_eq!((p[0], p[1], p[3]), (0x81, 2, 0), "{tx:?}");
@@ -440,10 +473,12 @@ mod tests {
         );
         vdp.write_vdu(&[23, 28]);
         assert_eq!(sent(&mut vdp), [1, 4, 0, 0, 4, 1, 2, 3, 4, 0]);
+
         let screen = screen(&mut vdp);
         assert!(screen.contains("Address 0x040000 (default)"), "{screen}");
         assert!(screen.contains("\n.\n"), "{screen}");
         assert!(screen.contains("OK\nVDP done"), "{screen}");
+
         assert!(vdp.hal().vdp_rx.is_empty());
         // Without the extended format, nothing goes back over DBGSerial.
         assert!(vdp.hal().dbg_serial.is_empty());
@@ -457,6 +492,7 @@ mod tests {
             &[0, 0, 0, 0, 0, 0x55, 0],
         );
         vdp.write_vdu(&[23, 28]);
+
         let screen = screen(&mut vdp);
         assert!(screen.contains("*X"), "{screen}");
         assert!(screen.contains("1 error(s)"), "{screen}");
@@ -470,10 +506,12 @@ mod tests {
         let hex = ":020000040005F5\n:01123400AA0F\n:020000025000AC\n:01001000BB34\n:00000001FF\n";
         let mut vdp = vdp_with_hex(hex, &[0, 0, 0, 0, 0, a1, 0, 0, 0, 0, 0, a2, 0]);
         vdp.write_vdu(&[23, 28]);
+
         assert_eq!(
             sent(&mut vdp),
             [1, 5, 0x12, 0x34, 1, 0xAA, 1, 5, 0x00, 0x10, 1, 0xBB, 0]
         );
+
         let screen = screen(&mut vdp);
         assert!(screen.contains("Address 0x050000"), "{screen}");
         assert!(screen.contains("Address 0x050000\n.."), "{screen}");
@@ -485,6 +523,7 @@ mod tests {
         let hex = ":020000040003F7\n:00000001FF\n";
         let mut vdp = vdp_with_hex(hex, &[0]);
         vdp.write_vdu(&[23, 28]);
+
         let screen = screen(&mut vdp);
         assert!(
             screen.contains("ERROR: Address 0x030000 in ROM"),
@@ -498,17 +537,21 @@ mod tests {
         let mut crc32 = Crc32::new();
         [1, 2].iter().for_each(|&b| crc32.add(b));
         let crc32 = crc32.calc();
+
         let ext = format!(":000000FF0000{crc32:08X}00");
         let data = ":020000000102FB";
         let mut hex = with_crc(&ext);
+
         // The data line arrives with a bad CRC, so is sent again.
         hex += &format!("{data}0000\r\n");
         hex += &with_crc(data);
         hex += &with_crc(":00000001FF");
+
         let ack = ez80_checksum(&[1, 4, 0, 0, 2, 1, 2]);
         let mut acks = vec![0, 0, 0, 0, 0, ack];
         acks.extend_from_within(..);
         acks.push(0);
+
         let mut vdp = vdp_with_hex(&hex, &acks);
         vdp.write_vdu(&[23, 28]);
 
@@ -539,6 +582,7 @@ mod tests {
     fn other_subcommands_do_nothing() {
         let mut vdp = booted_vdp(&[]);
         vdp.hal().vdp_tx.clear();
+
         vdp.write_vdu(&[23, 28, 3, 23, 28, 0]);
         assert!(vdp.hal().vdp_tx.is_empty());
     }
@@ -548,8 +592,10 @@ mod tests {
         let mut vdp = booted_vdp(&[]);
         let hal = vdp.hal();
         hal.vdp_tx.clear();
+
         hal.keys.push_back(KeyEvent::down(0x76));
         hal.vdp_rx.push_back(0);
+
         vdp.hexload();
         assert_eq!(sent(&mut vdp), [0]);
         assert!(screen(&mut vdp).contains("Aborted"));

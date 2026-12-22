@@ -95,6 +95,7 @@ impl Keyboard {
             resetting: false,
             plugged_in: false,
         };
+
         // As agon-vdp: give the keyboard time to power up, then try a few
         // times, reporting each failure.
         for attempt in 1..=RESET_ATTEMPTS {
@@ -117,11 +118,13 @@ impl Keyboard {
                 }
             }
         }
+
         log(if keyboard.present {
             "PS/2 keyboard OK\r\n"
         } else {
             "PS/2 keyboard not found\r\n"
         });
+
         keyboard
     }
 
@@ -129,6 +132,7 @@ impl Keyboard {
     pub fn poll(&mut self) {
         let (decoder, events, replies) = (&mut self.decoder, &mut self.events, &mut self.replies);
         let (resetting, plugged_in) = (self.resetting, &mut self.plugged_in);
+
         let lost = self.port.poll(|byte| {
             if let Some(ev) = decoder.feed(byte) {
                 events.push_back(remap_key(ev));
@@ -142,6 +146,7 @@ impl Keyboard {
                 replies.push_back(byte);
             }
         });
+
         // Frames were dropped after the ones just read: a scan code may have
         // lost its prefix or end, so start the next one afresh.
         if lost > 0 {
@@ -157,8 +162,10 @@ impl Keyboard {
         if !std::mem::take(&mut self.plugged_in) {
             return;
         }
+
         self.present = true;
         log("PS/2 keyboard plugged in\r\n");
+
         if let Some(state) = self.state
             && let Err(e) = self.set_state(&state)
         {
@@ -188,9 +195,11 @@ impl Keyboard {
             if let Some(b) = self.replies.pop_front() {
                 return Some(b);
             }
+
             if Instant::now() >= deadline {
                 return None;
             }
+
             self.port.pace().pause();
         }
     }
@@ -200,6 +209,7 @@ impl Keyboard {
         self.poll();
         self.replies.clear();
         self.port.send(byte).map_err(CommandError::Send)?;
+
         match self.reply(REPLY_TIMEOUT) {
             Some(PS2_ACK) => Ok(()),
             other => Err(CommandError::NoAck(other)),
@@ -216,8 +226,10 @@ impl Keyboard {
                 other => Err(CommandError::SelfTest(other)),
             });
         self.resetting = false;
+
         // A keyboard that powered up during the reset is set up by it.
         self.plugged_in = false;
+
         result
     }
 
@@ -228,6 +240,7 @@ impl Keyboard {
         if !self.present {
             return Ok(());
         }
+
         let result = self.send_state(state);
         // No clock: the keyboard has been unplugged. Stop sending to it
         // (each byte would wait out the ULP's timeout) until one is
@@ -235,6 +248,7 @@ impl Keyboard {
         if result == Err(CommandError::Send(SendError::NoClock)) {
             self.present = false;
         }
+
         result
     }
 
@@ -245,9 +259,11 @@ impl Keyboard {
         if cfg!(feature = "scrlock_as_capslock") {
             leds.scroll = leds.caps;
         }
+
         if cfg!(feature = "capslock_as_lctrl") {
             leds.caps = false;
         }
+
         self.command(PS2_SET_LEDS)?;
         self.command(leds.ps2_bits())?;
         self.command(PS2_SET_TYPEMATIC)?;

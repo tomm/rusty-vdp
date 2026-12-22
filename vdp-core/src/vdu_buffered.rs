@@ -217,6 +217,7 @@ fn condition_value(blocks: Option<&[Block]>, mut offset: Offset, n: u32) -> i32 
     let Some(bytes) = blocks.and_then(|b| read_bytes(b, &mut offset, n, false)) else {
         return -1;
     };
+
     let mut v = u32::MAX.to_le_bytes();
     v[..bytes.len()].copy_from_slice(&bytes);
     i32::from_le_bytes(v)
@@ -227,10 +228,12 @@ fn reverse_values(data: &mut [u8], size: usize) {
     let Some(end) = data.len().checked_sub(size) else {
         return;
     };
+
     if size == 1 {
         data.reverse();
         return;
     }
+
     for i in 0..=end / (size * 2) {
         let source = i * size;
         let target = end - source;
@@ -265,6 +268,7 @@ impl<H: Hal> RustyVdp<H> {
         let Some(command) = self.read_byte_t() else {
             return;
         };
+
         match command {
             BUFFERED_WRITE => {
                 if let Some(length) = self.read_word_t() {
@@ -420,6 +424,7 @@ impl<H: Hal> RustyVdp<H> {
                 let format = self.read_byte_t();
                 let transform = self.read_word_t();
                 let source = self.read_word_t();
+
                 if let (Some(options), Some(format), Some(transform), Some(source)) =
                     (options, format, transform, source)
                 {
@@ -484,10 +489,12 @@ impl<H: Hal> RustyVdp<H> {
         if !advanced {
             return Some(Offset::new(u32::from(self.read_word_t()?)));
         }
+
         let offset = self.read_24_t()?;
         if offset & 0x80_0000 == 0 {
             return Some(Offset::new(offset));
         }
+
         Some(Offset {
             offset: offset & 0x7F_FFFF,
             block: usize::from(self.read_word_t()?),
@@ -504,10 +511,12 @@ impl<H: Hal> RustyVdp<H> {
                 id => ids.push(id),
             }
         }
+
         if ids.is_empty() {
             audio_log!(self, "vdu_sys_buffered: no {what} buffer IDs\n\r");
             return None;
         }
+
         Some(ids)
     }
 
@@ -525,6 +534,7 @@ impl<H: Hal> RustyVdp<H> {
             }
             return length;
         }
+
         // A timeout gets one retry, as agon-vdp's readIntoBuffer.
         data.resize(length as usize, 0);
         let remaining = self.read_bytes_t(&mut data);
@@ -535,10 +545,12 @@ impl<H: Hal> RustyVdp<H> {
             );
             return remaining as u32;
         }
+
         if id == ALL_BUFFERS {
             audio_log!(self, "bufferWrite: ignoring buffer 65535\n\r");
             return 0;
         }
+
         self.buffers.push(id, BlockData::new(data));
         0
     }
@@ -563,10 +575,12 @@ impl<H: Hal> RustyVdp<H> {
             audio_log!(self, "bufferCall: no buffer ID\n\r");
             return false;
         };
+
         if self.call_stack.len() >= MAX_CALL_DEPTH {
             debug_log!(self, "bufferCall: calls nested too deeply\n\r");
             return false;
         }
+
         if let Some(stream) = &mut self.input {
             if !stream.available() {
                 // Nothing to return to: a tail call is a jump.
@@ -585,13 +599,16 @@ impl<H: Hal> RustyVdp<H> {
                 return true;
             }
         }
+
         let Some(blocks) = self.buffers.get(id) else {
             audio_log!(self, "bufferCall: buffer {id} not found\n\r");
             self.buffers.remove_callback(id, ALL_BUFFERS);
             return false;
         };
+
         let mut stream = BufferStream::new(blocks.to_vec());
         stream.seek(offset);
+
         // "Set output 0" in the called buffer means the caller's output.
         let output = self.output.clone();
         let original_output = std::mem::replace(&mut self.original_output, output.clone());
@@ -600,6 +617,7 @@ impl<H: Hal> RustyVdp<H> {
             input: self.input.replace(stream),
             outputs: Some((output, original_output)),
         });
+
         true
     }
 
@@ -608,6 +626,7 @@ impl<H: Hal> RustyVdp<H> {
         let Some(base) = self.call_stack.len().checked_sub(1) else {
             return;
         };
+
         let running = std::mem::replace(&mut self.running_calls, true);
         loop {
             self.hal.poll_reset();
@@ -615,20 +634,24 @@ impl<H: Hal> RustyVdp<H> {
                 self.vdu_command(c);
                 continue;
             }
+
             // The buffer has ended: return to its caller.
             let Some(frame) = self.call_stack.pop() else {
                 break;
             };
+
             self.buffer_id = frame.buffer_id;
             self.input = frame.input;
             if let Some((output, original_output)) = frame.outputs {
                 self.output = output;
                 self.original_output = original_output;
             }
+
             if self.call_stack.len() <= base {
                 break;
             }
         }
+
         self.running_calls = running;
     }
 
@@ -640,17 +663,20 @@ impl<H: Hal> RustyVdp<H> {
             self.buffer_call(id, offset);
             return;
         }
+
         if id == ALL_BUFFERS || id == self.buffer_id {
             if let Some(stream) = &mut self.input {
                 stream.seek(offset);
             }
             return;
         }
+
         let Some(blocks) = self.buffers.get(id) else {
             audio_log!(self, "bufferJump: buffer {id} not found\n\r");
             self.buffers.remove_callback(id, ALL_BUFFERS);
             return;
         };
+
         let mut stream = BufferStream::new(blocks.to_vec());
         stream.seek(offset);
         self.buffer_id = id;
@@ -666,6 +692,7 @@ impl<H: Hal> RustyVdp<H> {
                 debug_log!(self, "bufferCallCallbacks: callbacks nested too deeply\n\r");
                 return;
             }
+
             if self.push_call(id, Offset::default()) {
                 self.callback_depth += 1;
                 self.run_calls();
@@ -695,10 +722,12 @@ impl<H: Hal> RustyVdp<H> {
             self.fonts.clear();
             return;
         }
+
         if !self.buffers.contains(id) {
             audio_log!(self, "bufferClear: buffer {id} not found\n\r");
             return;
         }
+
         self.buffer_remove_users(id);
         self.buffers.remove(id);
     }
@@ -710,6 +739,7 @@ impl<H: Hal> RustyVdp<H> {
             audio_log!(self, "bufferCreate: buffer {id} reserved or exists\n\r");
             return;
         }
+
         self.buffers.push(id, BlockData::writable(size));
     }
 
@@ -736,6 +766,7 @@ impl<H: Hal> RustyVdp<H> {
         let Some(command) = self.read_byte_t() else {
             return;
         };
+
         let advanced = command & ADJUST_ADVANCED_OFFSETS != 0;
         let buffer_value = command & ADJUST_BUFFER_VALUE != 0;
         let multi_target = command & ADJUST_MULTI_TARGET != 0;
@@ -746,6 +777,7 @@ impl<H: Hal> RustyVdp<H> {
         let Some(mut offset) = self.read_offset(advanced) else {
             return;
         };
+
         let mut count = 1;
         if multi_target || multi_operand {
             let Some(c) = (if advanced {
@@ -757,6 +789,7 @@ impl<H: Hal> RustyVdp<H> {
             };
             count = c;
         }
+
         // Operands from a buffer.
         let mut operands: Option<(Vec<Block>, Offset)> = None;
         if buffer_value && has_operand {
@@ -764,20 +797,25 @@ impl<H: Hal> RustyVdp<H> {
             let Some(operand_offset) = self.read_offset(advanced) else {
                 return;
             };
+
             let Some(operand_id) = operand_id.and_then(|id| self.resolve(id)) else {
                 audio_log!(self, "bufferAdjust: no operand buffer ID\n\r");
                 return;
             };
+
             let Some(blocks) = self.buffers.get(operand_id) else {
                 audio_log!(self, "bufferAdjust: buffer {operand_id} not found\n\r");
                 return;
             };
+
             operands = Some((blocks.to_vec(), operand_offset));
         }
+
         let Some(id) = self.resolve(adjust_id) else {
             audio_log!(self, "bufferAdjust: no target buffer ID\n\r");
             return;
         };
+
         let Some(target) = self.buffers.get(id).map(<[Block]>::to_vec) else {
             audio_log!(self, "bufferAdjust: buffer {id} not found\n\r");
             return;
@@ -790,12 +828,14 @@ impl<H: Hal> RustyVdp<H> {
                 Some((blocks, o)) => get_byte(blocks, o, false),
                 None => self.read_byte_t(),
             };
+
             let Some(value) = value else {
                 audio_log!(self, "bufferAdjust: invalid operand value\n\r");
                 return;
             };
             operand = value;
         }
+
         // The next of several operands.
         let mut next_operand = |vdp: &mut Self| -> Option<u8> {
             match &mut operands {
@@ -809,6 +849,7 @@ impl<H: Hal> RustyVdp<H> {
                 audio_log!(self, "bufferAdjust: invalid target offset\n\r");
                 return;
             }
+
             let block = &target[offset.block];
             let i = offset.offset as usize;
             let mut value = block.get(i).unwrap_or(0);
@@ -823,6 +864,7 @@ impl<H: Hal> RustyVdp<H> {
                     value = adjust_byte(op, value, operand, &mut carry);
                 }
             }
+
             block.set(i, value);
             offset.offset += 1;
         } else {
@@ -831,6 +873,7 @@ impl<H: Hal> RustyVdp<H> {
                     audio_log!(self, "bufferAdjust: target buffer overflow\n\r");
                     return;
                 }
+
                 let operand = if has_operand && multi_operand {
                     let Some(v) = next_operand(self) else {
                         audio_log!(self, "bufferAdjust: operand overflow or timeout\n\r");
@@ -840,6 +883,7 @@ impl<H: Hal> RustyVdp<H> {
                 } else {
                     operand
                 };
+
                 let block = &target[offset.block];
                 let i = offset.offset as usize;
                 let value = block.get(i).unwrap_or(0);
@@ -847,6 +891,7 @@ impl<H: Hal> RustyVdp<H> {
                 offset.offset += 1;
             }
         }
+
         if op == ADJUST_ADD_CARRY && !set_byte(&target, &mut offset, u8::from(carry), false) {
             audio_log!(self, "bufferAdjust: no room for the carry\n\r");
         }
@@ -860,6 +905,7 @@ impl<H: Hal> RustyVdp<H> {
         let Some(command) = self.read_byte_t() else {
             return false;
         };
+
         let advanced = command & COND_ADVANCED_OFFSETS != 0;
         let buffer_value = command & COND_BUFFER_VALUE != 0;
         let variable = command & COND_VAR_VALUE != 0;
@@ -876,11 +922,13 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             self.read_offset(advanced)
         };
+
         let (mut operand_id, mut operand_offset) = (None, Some(Offset::default()));
         if buffer_value && has_operand {
             operand_id = self.read_word_t().and_then(|id| self.resolve(id));
             operand_offset = self.read_offset(advanced);
         }
+
         let (Some(check_id), Some(offset), Some(operand_offset)) =
             (check_id, offset, operand_offset)
         else {
@@ -897,6 +945,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             condition_value(self.buffers.get(check_id), offset, n)
         };
+
         let operand = if !has_operand {
             0
         } else if buffer_value {
@@ -915,9 +964,11 @@ impl<H: Hal> RustyVdp<H> {
             // Whether the variable is set, not whether it is zero.
             return (source == -1) == (op == COND_NOT_EXISTS);
         }
+
         if source == -1 || operand == -1 {
             return false;
         }
+
         match op {
             COND_EXISTS => source != 0,
             COND_NOT_EXISTS => source == 0,
@@ -938,6 +989,7 @@ impl<H: Hal> RustyVdp<H> {
         if id == ALL_BUFFERS {
             return;
         }
+
         let mut blocks = Vec::new();
         for &source in sources {
             match self.buffers.get(source) {
@@ -954,6 +1006,7 @@ impl<H: Hal> RustyVdp<H> {
                 None => audio_log!(self, "bufferCopy: buffer {source} not found\n\r"),
             }
         }
+
         self.buffer_remove_users(id);
         self.buffers.set(id, blocks);
     }
@@ -964,13 +1017,16 @@ impl<H: Hal> RustyVdp<H> {
             audio_log!(self, "bufferConsolidate: buffer {id} not found\n\r");
             return;
         };
+
         if blocks.len() == 1 {
             return;
         }
+
         let Some(block) = consolidated(blocks) else {
             audio_log!(self, "bufferConsolidate: failed to create buffer\n\r");
             return;
         };
+
         self.buffer_remove_users(id);
         self.buffers.set(id, vec![block]);
     }
@@ -989,23 +1045,28 @@ impl<H: Hal> RustyVdp<H> {
             audio_log!(self, "bufferSplitInto: buffer {id} not found\n\r");
             return;
         };
+
         let Some(whole) = consolidated(blocks) else {
             return;
         };
+
         if !iterate {
             self.clear_targets(targets);
         }
+
         let chunks = buffers::split(&[whole], length);
         if chunks.is_empty() {
             audio_log!(self, "bufferSplitInto: failed to split buffer\n\r");
             return;
         }
+
         let (mut index, mut iterate) = (0, iterate);
         for chunk in chunks {
             let target = targets[index];
             if iterate {
                 self.buffer_clear(target);
             }
+
             self.buffers.push(target, chunk);
             iterate = next_target(targets, &mut index, iterate);
         }
@@ -1026,31 +1087,38 @@ impl<H: Hal> RustyVdp<H> {
             audio_log!(self, "bufferSplitByInto: buffer {id} not found\n\r");
             return;
         };
+
         let Some(whole) = consolidated(blocks) else {
             return;
         };
+
         if !iterate {
             self.clear_targets(targets);
         }
+
         let raw = buffers::split(&[whole], width);
         if raw.is_empty() || chunk_count == 0 {
             audio_log!(self, "bufferSplitByInto: failed to split buffer\n\r");
             return;
         }
+
         let mut chunks = vec![Vec::new(); usize::from(chunk_count)];
         for (i, chunk) in raw.into_iter().enumerate() {
             chunks[i % usize::from(chunk_count)].push(chunk);
         }
+
         let (mut index, mut iterate) = (0, iterate);
         for stream in chunks {
             let target = targets[index];
             if iterate {
                 self.buffer_clear(target);
             }
+
             let Some(chunk) = consolidated(&stream) else {
                 audio_log!(self, "bufferSplitByInto: failed to create buffer\n\r");
                 return;
             };
+
             self.buffers.push(target, chunk);
             iterate = next_target(targets, &mut index, iterate);
         }
@@ -1064,19 +1132,23 @@ impl<H: Hal> RustyVdp<H> {
             audio_log!(self, "bufferSpreadInto: buffer {id} not found\n\r");
             return;
         };
+
         let blocks = std::mem::take(blocks);
         if !iterate {
             self.clear_targets(targets);
         }
+
         let (mut index, mut iterate) = (0, iterate);
         for block in &blocks {
             let target = targets[index];
             if iterate {
                 self.buffer_clear(target);
             }
+
             self.buffers.push(target, block.clone());
             iterate = next_target(targets, &mut index, iterate);
         }
+
         if let Some(source) = self.buffers.get_mut(id)
             && source.is_empty()
         {
@@ -1092,6 +1164,7 @@ impl<H: Hal> RustyVdp<H> {
             audio_log!(self, "bufferReverse: buffer {id} not found\n\r");
             return;
         };
+
         let value_size = if options & REVERSE_SIZE == REVERSE_SIZE {
             let Some(size) = self.read_word_t() else {
                 return;
@@ -1104,11 +1177,13 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             1
         };
+
         let mut chunk = 0;
         if options & REVERSE_CHUNKED != 0 {
             let Some(c) = self.read_word_t() else { return };
             chunk = usize::from(c);
         }
+
         let fits = |len: usize| {
             value_size != 0 && len % value_size == 0 && (chunk == 0 || len % chunk == 0)
         };
@@ -1119,6 +1194,7 @@ impl<H: Hal> RustyVdp<H> {
             );
             return;
         }
+
         for block in &blocks {
             let mut data = block.to_vec();
             if chunk == 0 {
@@ -1128,8 +1204,10 @@ impl<H: Hal> RustyVdp<H> {
                     reverse_values(c, value_size);
                 }
             }
+
             block.write_at(0, &data);
         }
+
         if options & REVERSE_BLOCK != 0
             && let Some(blocks) = self.buffers.get_mut(id)
         {
@@ -1143,6 +1221,7 @@ impl<H: Hal> RustyVdp<H> {
         if id == ALL_BUFFERS {
             return;
         }
+
         self.buffer_clear(id);
         let mut blocks = Vec::new();
         for &source in sources.iter().filter(|&&s| s != id) {
@@ -1151,6 +1230,7 @@ impl<H: Hal> RustyVdp<H> {
                 None => audio_log!(self, "bufferCopyRef: buffer {source} not found\n\r"),
             }
         }
+
         self.buffers.set(id, blocks);
     }
 
@@ -1161,6 +1241,7 @@ impl<H: Hal> RustyVdp<H> {
         if id == ALL_BUFFERS {
             return;
         }
+
         let sources: Vec<u16> = sources.iter().copied().filter(|&s| s != id).collect();
         let length: usize = sources
             .iter()
@@ -1180,10 +1261,13 @@ impl<H: Hal> RustyVdp<H> {
                 );
                 return;
             }
+
             self.buffers.set(id, vec![BlockData::new(vec![0; length])]);
         }
+
         let target = self.buffers.get(id).map(|b| b[0].clone());
         let Some(target) = target else { return };
+
         let mut at = 0;
         for &source in &sources {
             match self.buffers.get(source) {
@@ -1216,6 +1300,7 @@ impl<H: Hal> RustyVdp<H> {
         let mut format = Format::default();
         let mut source: Option<(u16, Offset)> = None;
         let mut values = Vec::with_capacity(count);
+
         for i in 0..count {
             if i == 0 || multi_format {
                 format = Format::new(self.read_byte_t()?);
@@ -1224,6 +1309,7 @@ impl<H: Hal> RustyVdp<H> {
                     source = Some((id, self.read_offset(advanced)?));
                 }
             }
+
             let raw = match &mut source {
                 Some((id, offset)) => {
                     let bytes = read_bytes(self.buffers.get(*id)?, offset, format.bytes(), true)?;
@@ -1237,12 +1323,15 @@ impl<H: Hal> RustyVdp<H> {
                     raw
                 }
             };
+
             let value = format.to_float(raw);
             if value == f32::INFINITY {
                 return None;
             }
+
             values.push(value);
         }
+
         Some(values)
     }
 
@@ -1258,9 +1347,11 @@ impl<H: Hal> RustyVdp<H> {
     ) -> Option<Vec<f32>> {
         let source = self.buffers.matrix_size(id);
         let blocks = self.buffers.get(id)?;
+
         if source.size() == 0 {
             return None;
         }
+
         if source == size {
             let bytes = read_bytes(
                 blocks,
@@ -1270,11 +1361,14 @@ impl<H: Hal> RustyVdp<H> {
             )?;
             return Some(matrix::from_bytes(&bytes));
         }
+
         if exact {
             return None;
         }
+
         let rows = source.rows.min(size.rows);
         let columns = source.columns.min(size.columns);
+
         for i in 0..usize::from(rows) {
             let mut offset = Offset::new(i as u32 * u32::from(source.columns) * 4);
             for j in 0..usize::from(columns) {
@@ -1282,6 +1376,7 @@ impl<H: Hal> RustyVdp<H> {
                 matrix[i * usize::from(size.columns) + j] = matrix::from_bytes(&bytes)[0];
             }
         }
+
         Some(matrix)
     }
 
@@ -1291,6 +1386,7 @@ impl<H: Hal> RustyVdp<H> {
             audio_log!(self, "buffer matrix: failed to create buffer {id}\n\r");
             return;
         }
+
         self.buffer_clear(id);
         self.buffers
             .push(id, BlockData::new(matrix::to_bytes(matrix)));
@@ -1305,11 +1401,14 @@ impl<H: Hal> RustyVdp<H> {
         let advanced = command & AFFINE_OP_ADVANCED_OFFSETS != 0;
         let from_buffer = command & AFFINE_OP_BUFFER_VALUE != 0;
         let multi_format = command & AFFINE_OP_MULTI_FORMAT != 0;
+
         let dimensions = if is_3d { 3 } else { 2 };
         let n = dimensions + 1;
         let size = MatrixSize::square(n as u8);
+
         let mut transform = matrix::identity(n);
         let mut replace = false;
+
         let args = |vdp: &mut Self, count: usize| {
             vdp.read_float_arguments(count, from_buffer, advanced, multi_format)
         };
@@ -1324,6 +1423,7 @@ impl<H: Hal> RustyVdp<H> {
                     );
                     return;
                 };
+
                 transform = matrix::inverse(&m, n);
                 replace = true;
             }
@@ -1333,9 +1433,11 @@ impl<H: Hal> RustyVdp<H> {
                 } else {
                     1.0
                 };
+
                 if !is_3d {
                     let Some(a) = args(self, 1) else { return };
                     let (sin, cos) = (a[0] * conversion).sin_cos();
+
                     transform[0] = cos;
                     transform[1] = sin;
                     transform[3] = -sin;
@@ -1345,6 +1447,7 @@ impl<H: Hal> RustyVdp<H> {
                     let (sin_x, cos_x) = (a[0] * conversion).sin_cos();
                     let (sin_y, cos_y) = (a[1] * conversion).sin_cos();
                     let (sin_z, cos_z) = (a[2] * conversion).sin_cos();
+
                     transform[0] = cos_y * cos_z;
                     transform[1] = cos_y * sin_z;
                     transform[2] = -sin_y;
@@ -1366,17 +1469,20 @@ impl<H: Hal> RustyVdp<H> {
                     );
                     return;
                 };
+
                 transform = existing;
                 // All but the last row.
                 for v in &mut transform[..n * n - n] {
                     *v *= scalar[0];
                 }
+
                 replace = true;
             }
             AFFINE_SCALE => {
                 let Some(a) = args(self, dimensions) else {
                     return;
                 };
+
                 for (i, s) in a.into_iter().enumerate() {
                     transform[i * n + i] = s;
                 }
@@ -1385,6 +1491,7 @@ impl<H: Hal> RustyVdp<H> {
                 let Some(a) = args(self, dimensions) else {
                     return;
                 };
+
                 for (i, t) in a.into_iter().enumerate() {
                     transform[i * n + dimensions] = t;
                 }
@@ -1393,9 +1500,11 @@ impl<H: Hal> RustyVdp<H> {
                 let Some(a) = args(self, dimensions) else {
                     return;
                 };
+
                 let (x, y) = self.graphics.scale(a[0] as i32 as i16, a[1] as i32 as i16);
                 transform[dimensions] = f32::from(x);
                 transform[n + dimensions] = f32::from(y);
+
                 if is_3d {
                     // Z is not scaled.
                     transform[n * dimensions - 1] = a[2];
@@ -1405,6 +1514,7 @@ impl<H: Hal> RustyVdp<H> {
                 let Some(a) = args(self, dimensions) else {
                     return;
                 };
+
                 for (i, s) in a.into_iter().enumerate() {
                     transform[i * n + (dimensions - 1 - i)] = s;
                 }
@@ -1415,9 +1525,11 @@ impl<H: Hal> RustyVdp<H> {
                 } else {
                     1.0
                 };
+
                 let Some(a) = args(self, dimensions) else {
                     return;
                 };
+
                 for (i, s) in a.into_iter().enumerate() {
                     transform[i * n + (dimensions - 1 - i)] = (conversion * s).tan();
                 }
@@ -1427,6 +1539,7 @@ impl<H: Hal> RustyVdp<H> {
                 let Some(a) = args(self, n * n - n) else {
                     return;
                 };
+
                 transform[..a.len()].copy_from_slice(&a);
             }
             AFFINE_TRANSLATE_BITMAP => {
@@ -1441,6 +1554,7 @@ impl<H: Hal> RustyVdp<H> {
                     audio_log!(self, "bufferAffineTransform: bitmap {bitmap} not found\n\r");
                     return;
                 };
+
                 transform[dimensions] = a[0] * f32::from(b.width);
                 transform[dimensions + n] = a[1] * f32::from(b.height);
             }
@@ -1453,6 +1567,7 @@ impl<H: Hal> RustyVdp<H> {
         if !replace && let Some(existing) = self.get_matrix(id, size, vec![0.0; n * n], true) {
             transform = matrix::multiply(&transform, &existing, n, n, n);
         }
+
         self.store_matrix(id, &transform, size);
     }
 
@@ -1464,8 +1579,10 @@ impl<H: Hal> RustyVdp<H> {
         let advanced = command & MATRIX_OP_ADVANCED_OFFSETS != 0;
         let from_buffer = command & MATRIX_OP_BUFFER_VALUE != 0;
         let (rows, columns) = (usize::from(size.rows), usize::from(size.columns));
+
         let zeros = vec![0.0; size.size()];
         let mut matrix = zeros.clone();
+
         let args = |vdp: &mut Self, count: usize| {
             vdp.read_float_arguments(count, from_buffer, advanced, false)
         };
@@ -1475,21 +1592,25 @@ impl<H: Hal> RustyVdp<H> {
                 let Some(a) = args(self, size.size()) else {
                     return;
                 };
+
                 matrix = a;
             }
             MATRIX_SET_VALUE => {
                 let Some(source) = self.read_word_t() else {
                     return;
                 };
+
                 let row = self.read_byte_t();
                 let column = self.read_byte_t();
                 let (Some(row), Some(column)) = (row, column) else {
                     return;
                 };
+
                 let (row, column) = (usize::from(row), usize::from(column));
                 if row >= rows || column >= columns {
                     return;
                 }
+
                 let Some(m) = self.get_matrix(source, size, zeros, true) else {
                     audio_log!(
                         self,
@@ -1498,6 +1619,7 @@ impl<H: Hal> RustyVdp<H> {
                     return;
                 };
                 matrix = m;
+
                 let Some(a) = args(self, 1) else { return };
                 matrix[row * columns + column] = a[0];
             }
@@ -1509,6 +1631,7 @@ impl<H: Hal> RustyVdp<H> {
                 let Some(a) = args(self, rows.min(columns)) else {
                     return;
                 };
+
                 for (i, v) in a.into_iter().enumerate() {
                     matrix[i * columns + i] = v;
                 }
@@ -1520,6 +1643,7 @@ impl<H: Hal> RustyVdp<H> {
                 let Some(id2) = self.read_word_t() else {
                     return;
                 };
+
                 let a = self.get_matrix(id1, size, zeros.clone(), false);
                 let b = self.get_matrix(id2, size, zeros, false);
                 let (Some(a), Some(b)) = (a, b) else {
@@ -1529,6 +1653,7 @@ impl<H: Hal> RustyVdp<H> {
                     );
                     return;
                 };
+
                 let sign = if op == MATRIX_ADD { 1.0 } else { -1.0 };
                 matrix = a.iter().zip(&b).map(|(a, b)| a + sign * b).collect();
             }
@@ -1539,6 +1664,7 @@ impl<H: Hal> RustyVdp<H> {
                 let Some(id2) = self.read_word_t() else {
                     return;
                 };
+
                 let (s1, s2) = (self.buffers.matrix_size(id1), self.buffers.matrix_size(id2));
                 if s1.is_empty() || s2.is_empty() {
                     audio_log!(
@@ -1547,6 +1673,7 @@ impl<H: Hal> RustyVdp<H> {
                     );
                     return;
                 }
+
                 // Multiply square matrices big enough for all three.
                 let d = [
                     size.rows,
@@ -1561,6 +1688,7 @@ impl<H: Hal> RustyVdp<H> {
                 .unwrap_or(0);
                 let square = MatrixSize::square(d);
                 let d = usize::from(d);
+
                 let a = self.get_matrix(id1, square, vec![0.0; d * d], false);
                 let b = self.get_matrix(id2, square, vec![0.0; d * d], false);
                 let (Some(a), Some(b)) = (a, b) else {
@@ -1570,6 +1698,7 @@ impl<H: Hal> RustyVdp<H> {
                     );
                     return;
                 };
+
                 let product = matrix::multiply(&a, &b, d, d, d);
                 for r in 0..rows {
                     for c in 0..columns {
@@ -1589,6 +1718,7 @@ impl<H: Hal> RustyVdp<H> {
                     );
                     return;
                 };
+
                 matrix = m.into_iter().map(|v| v * a[0]).collect();
             }
             MATRIX_SUBMATRIX => {
@@ -1604,8 +1734,10 @@ impl<H: Hal> RustyVdp<H> {
                 let Some((s, m)) = self.whole_matrix(source) else {
                     return;
                 };
+
                 let (row, column) = (usize::from(row), usize::from(column));
                 let (s_rows, s_columns) = (usize::from(s.rows), usize::from(s.columns));
+
                 for i in 0..rows {
                     for j in 0..columns {
                         if i + row < s_rows && j + column < s_columns {
@@ -1626,21 +1758,26 @@ impl<H: Hal> RustyVdp<H> {
                 let Some((s, m)) = self.whole_matrix(source) else {
                     return;
                 };
+
                 let index = usize::from(index);
                 let step: isize = if insert { -1 } else { 1 };
+
                 for i in 0..rows {
                     for j in 0..columns {
                         if insert && (if row_op { i == index } else { j == index }) {
                             continue;
                         }
+
                         let mut source_row = i as isize;
                         let mut source_column = j as isize;
+
                         if row_op && i >= index {
                             source_row += step;
                         }
                         if !row_op && j >= index {
                             source_column += step;
                         }
+
                         if source_row < 0
                             || source_row >= isize::from(s.rows)
                             || source_column < 0
@@ -1648,6 +1785,7 @@ impl<H: Hal> RustyVdp<H> {
                         {
                             continue;
                         }
+
                         matrix[i * columns + j] = m
                             [source_row as usize * usize::from(s.columns) + source_column as usize];
                     }
@@ -1656,6 +1794,7 @@ impl<H: Hal> RustyVdp<H> {
             // Other operations make a matrix of zeros, as agon-vdp.
             _ => {}
         }
+
         self.store_matrix(id, &matrix, size);
     }
 
@@ -1667,9 +1806,11 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             self.get_matrix(id, size, vec![0.0; size.size()], false)
         };
+
         if m.is_none() {
             audio_log!(self, "bufferMatrixManipulate: no matrix in buffer {id}\n\r");
         }
+
         Some((size, m?))
     }
 
@@ -1682,6 +1823,7 @@ impl<H: Hal> RustyVdp<H> {
         let (Some(options), Some(transform), Some(bitmap)) = (options, transform, bitmap) else {
             return;
         };
+
         let size = if options & TRANSFORM_BITMAP_EXPLICIT_SIZE != 0 {
             let (Some(w), Some(h)) = (self.read_word_t(), self.read_word_t()) else {
                 return;
@@ -1690,6 +1832,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             None
         };
+
         self.transform_bitmap(id, options, transform, bitmap, size);
     }
 
@@ -1742,6 +1885,7 @@ impl<H: Hal> RustyVdp<H> {
             };
             data_size = v as usize;
         }
+
         let mut start = Offset::default();
         if options & TRANSFORM_DATA_HAS_OFFSET != 0 {
             if from_buffer {
@@ -1754,10 +1898,12 @@ impl<H: Hal> RustyVdp<H> {
                 let Some(blocks) = self.buffers.get(arg_id).map(<[Block]>::to_vec) else {
                     return;
                 };
+
                 if advanced {
                     let Some(b) = read_bytes(&blocks, &mut at, 3, true) else {
                         return;
                     };
+
                     start.offset = le_value(&b);
                     if start.offset & 0x80_0000 != 0 {
                         let Some(b) = read_bytes(&blocks, &mut at, 2, false) else {
@@ -1779,6 +1925,7 @@ impl<H: Hal> RustyVdp<H> {
                 start = o;
             }
         }
+
         let mut stride = 0;
         if options & TRANSFORM_DATA_HAS_STRIDE != 0 {
             let Some(v) = self.transform_data_arg(from_buffer, advanced, true) else {
@@ -1786,6 +1933,7 @@ impl<H: Hal> RustyVdp<H> {
             };
             stride = v;
         }
+
         let mut limit = 0;
         if options & TRANSFORM_DATA_HAS_LIMIT != 0 {
             let Some(v) = self.transform_data_arg(from_buffer, advanced, true) else {
@@ -1793,6 +1941,7 @@ impl<H: Hal> RustyVdp<H> {
             };
             limit = v;
         }
+
         if limit == 0 {
             limit = u32::MAX;
         }
@@ -1804,6 +1953,7 @@ impl<H: Hal> RustyVdp<H> {
             );
             return;
         };
+
         let size = self.buffers.matrix_size(transform_id);
         if size.is_empty() {
             audio_log!(
@@ -1812,10 +1962,12 @@ impl<H: Hal> RustyVdp<H> {
             );
             return;
         }
+
         let (rows, columns) = (usize::from(size.rows), usize::from(size.columns));
         if data_size == 0 {
             data_size = rows - usize::from(!has_size);
         }
+
         if data_size > rows {
             audio_log!(
                 self,
@@ -1823,6 +1975,7 @@ impl<H: Hal> RustyVdp<H> {
             );
             return;
         }
+
         let transform = match self.buffers.get(transform_id) {
             Some([first, ..]) if first.len() == size.size() * 4 => {
                 matrix::from_bytes(&first.to_vec())
@@ -1835,6 +1988,7 @@ impl<H: Hal> RustyVdp<H> {
                 return;
             }
         };
+
         let format = Format::new(format);
         let bytes = format.bytes();
         if stride == 0 {
@@ -1846,26 +2000,32 @@ impl<H: Hal> RustyVdp<H> {
         let mut streams: Vec<Block> = Vec::new();
         let mut at = start;
         let mut left = limit;
+
         for block in &source {
             if block.is_empty() {
                 // agon-vdp cannot allocate an empty block.
                 audio_log!(self, "bufferTransformData: failed to create buffer\n\r");
                 return;
             }
+
             let copy = BlockData::new(block.to_vec());
             streams.push(copy.clone());
+
             if per_block && left != limit {
                 left = limit;
                 at.offset = start.offset;
             }
+
             while left > 0 && span(&streams, &mut at, bytes * data_size as u32) != 0 {
                 left -= 1;
+
                 let mut from = at;
                 for value in values.iter_mut().take(data_size) {
                     let raw =
                         read_bytes(&streams, &mut from, bytes, true).map_or(0, |b| le_value(&b));
                     *value = format.to_float(raw);
                 }
+
                 let out = matrix::multiply(&transform, &values[..columns], rows, columns, 1);
                 for (i, &v) in out.iter().take(data_size).enumerate() {
                     let raw = format.from_float(v).to_le_bytes();
@@ -1874,9 +2034,11 @@ impl<H: Hal> RustyVdp<H> {
                         &raw[..bytes as usize],
                     );
                 }
+
                 at.offset += stride;
             }
         }
+
         self.buffer_remove_users(id);
         self.buffers.set(id, streams);
     }
@@ -1888,16 +2050,19 @@ impl<H: Hal> RustyVdp<H> {
         let Some(options) = self.read_byte_t() else {
             return;
         };
+
         let big_endian = options & READ_VAR_BIG_ENDIAN != 0;
         let advanced = options & READ_VAR_ADVANCED_OFFSETS != 0;
         let use_default = options & READ_VAR_USE_DEFAULT != 0;
         let is_16bit = options & READ_VAR_16BIT != 0;
+
         let Some(mut offset) = self.read_offset(advanced) else {
             return;
         };
         let Some(variable) = self.read_word_t() else {
             return;
         };
+
         let mut default = None;
         if use_default {
             let value = if is_16bit {
@@ -1905,18 +2070,22 @@ impl<H: Hal> RustyVdp<H> {
             } else {
                 self.read_byte_t().map(u16::from)
             };
+
             let Some(value) = value else { return };
             default = Some(value);
         }
+
         let n = if is_16bit { 2 } else { 1 };
         let Some(blocks) = self.buffers.get(id).map(<[Block]>::to_vec) else {
             audio_log!(self, "bufferReadVariable: buffer {id} not found\n\r");
             return;
         };
+
         if span(&blocks, &mut offset, n) == 0 {
             audio_log!(self, "bufferReadVariable: offset out of range\n\r");
             return;
         }
+
         let value = match self.vdp_variable(variable) {
             Some(v) if big_endian => v.swap_bytes(),
             Some(v) => v,
@@ -1928,9 +2097,11 @@ impl<H: Hal> RustyVdp<H> {
                 }
             },
         };
+
         let block = &blocks[offset.block];
         let [lo, hi] = value.to_le_bytes();
         block.set(offset.offset as usize, lo);
+
         if is_16bit {
             block.set(offset.offset as usize + 1, hi);
         }
@@ -1943,8 +2114,10 @@ impl<H: Hal> RustyVdp<H> {
             audio_log!(self, "bufferCompress: buffer {source} not found\n\r");
             return;
         };
+
         let data: Vec<Vec<u8>> = blocks.iter().map(|b| b.to_vec()).collect();
         let compressed = compression::compress(data.iter().map(Vec::as_slice));
+
         self.buffer_clear(id);
         self.buffers.push(id, BlockData::new(compressed));
     }
@@ -1956,27 +2129,33 @@ impl<H: Hal> RustyVdp<H> {
             audio_log!(self, "bufferDecompress: buffer {source} not found\n\r");
             return;
         };
+
         let Some(first) = blocks.first() else { return };
         let header: Vec<u8> = (0..compression::HEADER_SIZE)
             .filter_map(|i| first.get(i))
             .collect();
+
         let Some(size) = compression::original_size(&header) else {
             audio_log!(self, "bufferDecompress: header is invalid\n\r");
             return;
         };
+
         if size == 0 {
             // agon-vdp cannot allocate an empty block.
             audio_log!(self, "bufferDecompress: failed to create buffer {id}\n\r");
             return;
         }
+
         let mut d = Decompressor::new(size);
         let mut skip = compression::HEADER_SIZE;
         for block in &blocks {
             for &b in &block.to_vec()[skip..] {
                 d.decompress(b);
             }
+
             skip = 0;
         }
+
         if d.len() != size as usize {
             audio_log!(
                 self,
@@ -1984,6 +2163,7 @@ impl<H: Hal> RustyVdp<H> {
                 d.len()
             );
         }
+
         self.buffer_clear(id);
         self.buffers.push(id, BlockData::new(d.finish()));
     }
@@ -2000,10 +2180,12 @@ impl<H: Hal> RustyVdp<H> {
             );
             return;
         };
+
         let pixel_size = match options & EXPAND_BITMAP_SIZE {
             0 => 8,
             n => usize::from(n),
         };
+
         let aligned = options & EXPAND_BITMAP_ALIGNED != 0;
         let mut width = 0usize;
         if aligned {
@@ -2017,11 +2199,13 @@ impl<H: Hal> RustyVdp<H> {
                 }
             }
         }
+
         let values = 1usize << pixel_size;
         let map = if options & EXPAND_BITMAP_USEBUFFER != 0 {
             let Some(map_id) = self.read_word_t() else {
                 return;
             };
+
             match self.buffers.get(map_id) {
                 Some([block]) if block.len() >= values => block.to_vec(),
                 _ => {
@@ -2038,6 +2222,7 @@ impl<H: Hal> RustyVdp<H> {
                 };
                 map.push(b);
             }
+
             map
         };
 
@@ -2048,13 +2233,16 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             source_size * 8 / pixel_size
         };
+
         if output_size == 0 {
             // agon-vdp cannot allocate an empty block.
             audio_log!(self, "bufferExpandBitmap: failed to create buffer {id}\n\r");
             return;
         }
+
         let mut out = Vec::with_capacity(output_size);
         let (mut bit, mut pixel, mut count) = (0, 0usize, 0);
+
         'blocks: for block in &blocks {
             for value in block.to_vec() {
                 for i in 0..8 {
@@ -2063,12 +2251,15 @@ impl<H: Hal> RustyVdp<H> {
                     if bit < pixel_size {
                         continue;
                     }
+
                     if out.len() == output_size {
                         // A partial row at the end: agon-vdp overruns.
                         break 'blocks;
                     }
+
                     out.push(map[pixel]);
                     (bit, pixel) = (0, 0);
+
                     if aligned {
                         count += 1;
                         if count == width {
@@ -2080,6 +2271,7 @@ impl<H: Hal> RustyVdp<H> {
                 }
             }
         }
+
         out.resize(output_size, 0);
         self.buffer_clear(id);
         self.buffers.push(id, BlockData::new(out));
@@ -2093,9 +2285,11 @@ impl<H: Hal> RustyVdp<H> {
             self,
             "vdu_sys_buffered: buffer {id}, {count} streams stored\n\r"
         );
+
         if count == 0 {
             return;
         }
+
         let size = self.buffers.matrix_size(id);
         if size.size() != 0
             && let Some(m) = self.get_matrix(id, size, vec![0.0; size.size()], false)
@@ -2106,17 +2300,21 @@ impl<H: Hal> RustyVdp<H> {
                 size.rows,
                 size.columns
             );
+
             for row in m.chunks(usize::from(size.columns)) {
                 let line: String = row.iter().map(|v| format!(" {v:.6}")).collect();
                 debug_log!(self, "{line}\n\r");
             }
+
             return;
         }
+
         let bytes = self
             .buffers
             .get(id)
             .map(|b| b[0].to_vec())
             .unwrap_or_default();
+
         let line: String = bytes.iter().map(|b| format!("{b:02X} ")).collect();
         debug_log!(self, "{line}\n\r");
     }
@@ -2128,6 +2326,7 @@ impl<H: Hal> RustyVdp<H> {
             audio_log!(self, "vdp_bufferPrint: buffer {id} not found\n\r");
             return;
         };
+
         for block in &blocks {
             for c in block.to_vec() {
                 self.with_active_cursor(|v| v.plot_char(c));

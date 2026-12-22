@@ -66,6 +66,7 @@ fn write_bit(bit: bool) {
     } else {
         low(TDI);
     }
+
     drive(TDI);
     high(TCK);
 }
@@ -104,6 +105,7 @@ impl Zdi {
                 sys::gpio_set_direction(gpio, sys::gpio_mode_t_GPIO_MODE_INPUT_OUTPUT);
                 sys::gpio_set_pull_mode(gpio, sys::gpio_pull_mode_t_GPIO_PULLUP_ONLY);
             }
+
             release(pin);
         }
         self.claimed = true;
@@ -115,8 +117,10 @@ impl Zdi {
         if !self.claimed {
             self.claim();
         }
+
         interrupt::free(|| {
             let mut reads = data.iter_mut();
+
             for &op in ops {
                 match op {
                     ZdiOp::Start => {
@@ -135,6 +139,7 @@ impl Zdi {
                         for _ in 0..8 {
                             value = value << 1 | u8::from(read_bit());
                         }
+
                         if let Some(d) = reads.next() {
                             *d = value;
                         }

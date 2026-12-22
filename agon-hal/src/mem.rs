@@ -69,6 +69,7 @@ impl MemRegion {
         // ESP32 data address map (soc/esp32/include/soc/soc.h).
         const EXTRAM_DATA: core::ops::Range<usize> = 0x3F80_0000..0x3FC0_0000;
         const DMA_CAPABLE: core::ops::Range<usize> = 0x3FFA_E000..0x4000_0000;
+
         let addr = ptr as *const u8 as usize;
         if EXTRAM_DATA.contains(&addr) {
             Some(MemRegion::Psram)
@@ -136,6 +137,7 @@ impl<T: Zeroable> CapsBuffer<T> {
             caps & MALLOC_CAP_8BIT != 0,
             "CapsBuffer memory must be byte-addressable (MALLOC_CAP_8BIT)"
         );
+
         if len == 0 || mem::size_of::<T>() == 0 {
             return Some(Self {
                 ptr: NonNull::dangling(),
@@ -143,6 +145,7 @@ impl<T: Zeroable> CapsBuffer<T> {
                 _owns: PhantomData,
             });
         }
+
         // Word alignment at least: ESP32 DMA descriptors need it.
         let align = mem::align_of::<T>().max(4);
         // SAFETY: plain C allocation; calloc checks len * size overflow.
@@ -162,6 +165,7 @@ impl<T: Zeroable> CapsBuffer<T> {
 
 impl<T: Zeroable> Deref for CapsBuffer<T> {
     type Target = [T];
+
     fn deref(&self) -> &[T] {
         // SAFETY: ptr is valid for len zero-initialised (valid) Ts.
         unsafe { slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
@@ -214,6 +218,7 @@ fn alloc_internal(layout: Layout) -> Option<NonNull<u8>> {
         // An aligned address, never dereferenced.
         return NonNull::new(ptr::without_provenance_mut(layout.align()));
     }
+
     // SAFETY: plain C allocation, of a power-of-two alignment.
     let raw = unsafe {
         heap_caps_aligned_calloc(
@@ -223,6 +228,7 @@ fn alloc_internal(layout: Layout) -> Option<NonNull<u8>> {
             MemRegion::Internal.caps(),
         )
     };
+
     NonNull::new(raw.cast())
 }
 
@@ -232,6 +238,7 @@ impl<T> InternalBox<T> {
         let ptr = alloc_internal(Layout::new::<T>())?.cast::<T>();
         // SAFETY: freshly allocated for a T.
         unsafe { ptr.as_ptr().write(value) };
+
         Some(Self {
             ptr,
             _owns: PhantomData,
@@ -248,6 +255,7 @@ impl<T> InternalBox<[T]> {
             // SAFETY: element i of the allocation, written once.
             unsafe { ptr.as_ptr().add(i).write(f(i)) };
         }
+
         Some(Self {
             ptr: NonNull::slice_from_raw_parts(ptr, len),
             _owns: PhantomData,
@@ -276,6 +284,7 @@ impl<T: ?Sized> InternalBox<T> {
 
 impl<T: ?Sized> Deref for InternalBox<T> {
     type Target = T;
+
     fn deref(&self) -> &T {
         // SAFETY: ptr is to an initialised T we own.
         unsafe { self.ptr.as_ref() }
@@ -296,6 +305,7 @@ impl<T: ?Sized> Drop for InternalBox<T> {
         unsafe {
             let size = mem::size_of_val(self.ptr.as_ref());
             ptr::drop_in_place(self.ptr.as_ptr());
+
             if size != 0 {
                 heap_caps_free(self.ptr.as_ptr().cast());
             }

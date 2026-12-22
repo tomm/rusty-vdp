@@ -30,6 +30,7 @@ impl Ota {
             // SAFETY: a handle from esp_ota_begin, not yet ended.
             unsafe { sys::esp_ota_abort(handle) };
         }
+
         // SAFETY: plain ESP-IDF calls; the partition, if any, is static.
         unsafe {
             let partition = sys::esp_ota_get_next_update_partition(core::ptr::null());
@@ -41,6 +42,7 @@ impl Ota {
             ))?;
             self.update = Some((handle, partition as usize));
         }
+
         Ok(())
     }
 
@@ -48,6 +50,7 @@ impl Ota {
         let Some((handle, _)) = self.update else {
             return Err(sys::ESP_ERR_INVALID_STATE);
         };
+
         // SAFETY: an open handle; the data is valid for its length.
         check(unsafe { sys::esp_ota_write(handle, data.as_ptr().cast(), data.len()) })
     }
@@ -57,6 +60,7 @@ impl Ota {
         let Some((handle, partition)) = self.update.take() else {
             return Err(sys::ESP_ERR_INVALID_STATE);
         };
+
         // SAFETY: an open handle, ended once; the partition is static.
         unsafe {
             check(sys::esp_ota_end(handle))?;

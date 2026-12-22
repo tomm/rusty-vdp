@@ -83,11 +83,13 @@ impl Rtc {
             set_at: now.checked_sub(uptime).unwrap_or(now),
             overflow: true,
         };
+
         if let Some(t) = wall_clock {
             rtc.set_epoch(t.as_secs() as u32);
             let subsec = Duration::from_nanos(t.subsec_nanos().into());
             rtc.set_at = now.checked_sub(subsec).unwrap_or(now);
         }
+
         rtc
     }
 
@@ -96,12 +98,14 @@ impl Rtc {
     fn system_time(&self) -> (i32, i32) {
         let elapsed = self.set_at.elapsed();
         let secs = self.secs.wrapping_add(elapsed.as_secs() as i32);
+
         (secs, elapsed.subsec_millis() as i32)
     }
 
     /// ESP32Time's `getTimeStruct`, plus `getMillis`.
     pub(crate) fn now(&self) -> DateTime {
         let (secs, millis) = self.system_time();
+
         let mut t = if self.overflow {
             let mut t = from_secs(secs.wrapping_add(OVERFLOW_ADD).into());
             t.year += OVERFLOW_YEARS;
@@ -109,6 +113,7 @@ impl Rtc {
         } else {
             from_secs(secs.into())
         };
+
         t.millis = millis;
         t
     }
@@ -122,11 +127,13 @@ impl Rtc {
     /// ESP32Time's `setTime(epoch)`: seconds since 1970.
     fn set_epoch(&mut self, epoch: u32) {
         self.overflow = epoch > OVERFLOW_EPOCH;
+
         let secs = if self.overflow {
             epoch - OVERFLOW_EPOCH
         } else {
             epoch
         };
+
         self.secs = secs as i32;
         self.set_at = Instant::now();
     }
@@ -137,10 +144,12 @@ impl Rtc {
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
+
     let yoe = y - era * 400;
     let mp = (month + 9) % 12;
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+
     era * 146_097 + doe - 719_468
 }
 
@@ -148,9 +157,11 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
+
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
@@ -162,9 +173,11 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 /// The result is truncated to a 32-bit `time_t`, as on the ESP32.
 fn mktime(year: i32, month: i32, day: i32, hour: i32, minute: i32, second: i32) -> i32 {
     let (year, month) = (i64::from(year), i64::from(month));
+
     let days = days_from_civil(year + month.div_euclid(12), month.rem_euclid(12) + 1, 1)
         + i64::from(day)
         - 1;
+
     let secs = days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second);
     secs as i32
 }
@@ -174,6 +187,7 @@ fn from_secs(secs: i64) -> DateTime {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
+
     DateTime {
         year: year as i32,
         month: month as i32 - 1,
@@ -201,8 +215,10 @@ impl<H: Hal> RustyVdp<H> {
                     let Some(x) = self.read_byte_t() else { return };
                     *v = x.into();
                 }
+
                 let [yr, mo, da, ho, mi, se] = b;
                 let yr = EPOCH_YEAR + i32::from(yr as u8 as i8);
+
                 if yr >= 1970 {
                     self.rtc.set(se, mi, ho, da, mo, yr);
                 }
@@ -217,16 +233,19 @@ impl<H: Hal> RustyVdp<H> {
     /// in 6), then the second and the year less 1980.
     fn send_time(&mut self) {
         let t = self.rtc.now();
+
         let bits = (t.month as u32 & 0xF)
             | (t.day as u32 & 0x1F) << 4
             | (t.weekday as u32 & 0x7) << 9
             | (t.yearday as u32 & 0x1FF) << 12
             | (t.hour as u32 & 0x1F) << 21
             | (t.minute as u32 & 0x3F) << 26;
+
         let mut packet = [0u8; 6];
         packet[..4].copy_from_slice(&bits.to_le_bytes());
         packet[4] = t.second as u8;
         packet[5] = (t.year - EPOCH_YEAR) as u8;
+
         self.send_packet(PACKET_RTC, &packet);
     }
 
@@ -235,6 +254,7 @@ impl<H: Hal> RustyVdp<H> {
         if !(VDPVAR_RTC_YEAR..=VDPVAR_RTC_YEARDAY).contains(&id) {
             return None;
         }
+
         let t = self.rtc.now();
         let v = match id {
             VDPVAR_RTC_YEAR => t.year,
@@ -247,6 +267,7 @@ impl<H: Hal> RustyVdp<H> {
             VDPVAR_RTC_WEEKDAY => t.weekday,
             _ => t.yearday,
         };
+
         Some(v as u16)
     }
 
@@ -259,9 +280,11 @@ impl<H: Hal> RustyVdp<H> {
         if !(VDPVAR_RTC_YEAR..=VDPVAR_RTC_YEARDAY).contains(&id) {
             return false;
         }
+
         let t = self.rtc.now();
         let v = i32::from(value);
         let (sc, mn, hr, dy, mt, yr) = (t.second, t.minute, t.hour, t.day, t.month, t.year);
+
         match id {
             VDPVAR_RTC_YEAR => self.rtc.set(sc, mn, hr, dy, mt, v),
             VDPVAR_RTC_MONTH => self.rtc.set(sc, mn, hr, dy, v, yr),
@@ -271,6 +294,7 @@ impl<H: Hal> RustyVdp<H> {
             VDPVAR_RTC_SECOND => self.rtc.set(v, mn, hr, dy, mt, yr),
             _ => {}
         }
+
         true
     }
 }
@@ -304,8 +328,10 @@ mod tests {
             Some(Duration::from_millis(1_796_910_330_250)),
         );
         let t = rtc.now();
+
         assert_eq!(ymd(t), (2026, 11, 10, 13, 45, 30, 4, 343));
         assert!((250..300).contains(&t.millis));
+
         let t = Rtc::new(Duration::ZERO, Some(Duration::from_secs(2_538_907_200))).now();
         assert_eq!((t.year, t.month, t.day, t.hour), (2050, 5, 15, 12));
     }
@@ -313,9 +339,11 @@ mod tests {
     #[test]
     fn set_and_read() {
         let mut rtc = Rtc::new(Duration::ZERO, None);
+
         // Thursday 10 December 2026.
         let t = set(&mut rtc, 2026, 12, 10, 13, 45, 30);
         assert_eq!(ymd(t), (2026, 11, 10, 13, 45, 30, 4, 343));
+
         // Leap day.
         let t = set(&mut rtc, 2024, 2, 29, 0, 0, 0);
         assert_eq!(ymd(t), (2024, 1, 29, 0, 0, 0, 4, 59));
@@ -324,10 +352,13 @@ mod tests {
     #[test]
     fn mktime_carries_over() {
         let mut rtc = Rtc::new(Duration::ZERO, None);
+
         let t = set(&mut rtc, 2023, 2, 31, 0, 0, 0);
         assert_eq!((t.month, t.day), (2, 3));
+
         let t = set(&mut rtc, 2023, 12, 31, 24, 0, 0);
         assert_eq!((t.year, t.month, t.day, t.hour), (2024, 0, 1, 0));
+
         let t = set(&mut rtc, 2023, 0, 15, 0, 0, 0);
         assert_eq!((t.year, t.month, t.day), (2022, 11, 15));
     }
@@ -335,8 +366,10 @@ mod tests {
     #[test]
     fn after_2035() {
         let mut rtc = Rtc::new(Duration::ZERO, None);
+
         let t = set(&mut rtc, 2050, 6, 15, 12, 0, 0);
         assert!(rtc.overflow);
+
         // The date reads back; the weekday is 3 days out (it was a
         // Wednesday).
         assert_eq!(
@@ -344,6 +377,7 @@ mod tests {
             (2050, 5, 15, 12, 165)
         );
         assert_eq!(t.weekday, (3 + 7 - 3) % 7);
+
         let t = set(&mut rtc, 2035, 12, 31, 23, 59, 59);
         assert!(!rtc.overflow);
         assert_eq!(ymd(t), (2035, 11, 31, 23, 59, 59, 1, 364));
@@ -352,20 +386,25 @@ mod tests {
     #[test]
     fn reads_with_vdp_variables() {
         let mut vdp = crate::tests::booted_vdp(&[]);
+
         // VDU 23, 0, &87, 1: 2026-12-10 13:45:30.
         vdp.write_vdu(&[23, 0, 0x87, 1, 46, 12, 10, 13, 45, 30]);
+
         let vars: Vec<_> = (VDPVAR_RTC_YEAR..=VDPVAR_RTC_YEARDAY)
             .filter(|&id| id != VDPVAR_RTC_MILLIS)
             .map(|id| vdp.vdp_variable(id).unwrap())
             .collect();
         assert_eq!(vars, [2026, 11, 10, 13, 45, 30, 4, 343]);
+
         // Setting the hour moves the month back (agon-vdp's bug).
         vdp.write_vdu(&[23, 0, 0xF8, 3, 2, 9, 0]);
         assert_eq!(vdp.vdp_variable(VDPVAR_RTC_HOUR), Some(9));
         assert_eq!(vdp.vdp_variable(VDPVAR_RTC_MONTH), Some(10));
+
         // Setting the month takes 1-12.
         vdp.write_vdu(&[23, 0, 0xF8, 1, 2, 12, 0]);
         assert_eq!(vdp.vdp_variable(VDPVAR_RTC_MONTH), Some(11));
+
         // Years before 1970 are ignored: -11 is 1969.
         vdp.write_vdu(&[23, 0, 0x87, 1, 245, 1, 1, 0, 0, 0]);
         assert_eq!(vdp.vdp_variable(VDPVAR_RTC_YEAR), Some(2026));
@@ -377,6 +416,7 @@ mod tests {
         vdp.write_vdu(&[23, 0, 0x87, 1, 46, 12, 10, 13, 45, 30]);
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[23, 0, 0x87, 0]);
+
         let bits: u32 = 11 | 10 << 4 | 4 << 9 | 343 << 12 | 13 << 21 | 45 << 26;
         let b = bits.to_le_bytes();
         assert_eq!(vdp.hal().vdp_tx, [0x87, 6, b[0], b[1], b[2], b[3], 30, 46]);

@@ -71,6 +71,7 @@ impl Walk {
             in_row: false,
             quadrant: quadrant((x1 + x2) / 2 - centre.0, (y1 + y2) / 2 - centre.1),
         };
+
         w.restart();
         w
     }
@@ -98,6 +99,7 @@ impl Walk {
             (self.x1, self.x2) = (self.x2, self.x1);
             (self.y1, self.y2) = (self.y2, self.y1);
         }
+
         self.restart();
         self
     }
@@ -118,17 +120,20 @@ impl Walk {
     fn walk_distance(&self, distance: i32) -> Self {
         let d2 = i64::from(distance) * i64::from(distance);
         let (mut x, mut y, mut err) = (0i32, 0i32, self.err);
+
         while i64::from(x) * i64::from(x) + i64::from(y) * i64::from(y) < d2 {
             let e2 = 2 * err;
             if e2 >= -self.dy {
                 err -= self.dy;
                 x += self.sx;
             }
+
             if e2 <= self.dx {
                 err += self.dx;
                 y += self.sy;
             }
         }
+
         let centre = (self.x1, self.y1);
         Self::new(self.x1, self.y1, self.x1 + x, self.y1 + y, centre)
     }
@@ -139,17 +144,20 @@ impl Walk {
         if self.sy < 0 || !self.in_row || self.y > row {
             return;
         }
+
         (self.min_x, self.max_x) = (self.min_x.min(self.x), self.max_x.max(self.x));
         while self.y <= row {
             (self.min_x, self.max_x) = (self.min_x.min(self.x), self.max_x.max(self.x));
             if (self.x, self.y) == (self.x2, self.y2) {
                 break;
             }
+
             let e2 = 2 * self.err;
             if e2 >= -self.dy {
                 self.err -= self.dy;
                 self.x += self.sx;
             }
+
             if e2 <= self.dx {
                 self.err += self.dx;
                 self.y += 1;
@@ -184,20 +192,25 @@ impl Quadrant {
     fn new(n: u8, start: &Walk, end: &Walk, chord: Option<u8>) -> Self {
         let start_flatter =
             i64::from(start.dy) * i64::from(end.dx) < i64::from(start.dx) * i64::from(end.dy);
+
         let sq = start.quadrant;
         let has_start = sq == n;
         let has_end = end.quadrant == n;
+
         // Count quadrants on from the start's, anticlockwise.
         let mut eq = if end.quadrant < sq {
             end.quadrant + 4
         } else {
             end.quadrant
         };
+
         if (start_flatter ^ (sq & 1 == 0)) && sq == eq {
             eq += 4;
         }
+
         let m = if n < sq { n + 4 } else { n };
         let no_arc = m < sq || m > eq;
+
         Self {
             has_start,
             has_end,
@@ -214,19 +227,23 @@ impl Quadrant {
         if self.all {
             return true;
         }
+
         if self.no_arc {
             return false;
         }
+
         let (x, y) = (i64::from(x.abs()), i64::from(y.abs()));
         // On the arc's side of the start line, and of the end line.
         let after_start = |w: &Walk| {
             let (a, b) = (i64::from(w.dy) * x, i64::from(w.dx) * y);
             if self.even { a <= b } else { a >= b }
         };
+
         let before_end = |w: &Walk| {
             let (a, b) = (i64::from(w.dy) * x, i64::from(w.dx) * y);
             if self.even { a >= b } else { a <= b }
         };
+
         match (self.has_start, self.has_end) {
             (true, true) => {
                 let (s, e) = (after_start(start), before_end(end));
@@ -260,15 +277,18 @@ fn circle(r: i32, mut f: impl FnMut(usize, i32, i32)) {
         f(1, x, -y);
         f(2, -y, -x);
         f(3, -x, y);
+
         let e = err;
         if e <= y {
             y += 1;
             err += y * 2 + 1;
         }
+
         if e > x || err > y {
             x += 1;
             err += x * 2 + 1;
         }
+
         if x >= 0 {
             break;
         }
@@ -281,11 +301,13 @@ pub(crate) fn arc(c: (i32, i32), start: (i32, i32), end: (i32, i32)) -> Vec<(i32
     let (s, e, r) = lines(c, start, end);
     let quads: [Quadrant; 4] = std::array::from_fn(|n| Quadrant::new(n as u8, &s, &e, None));
     let mut pixels = Vec::new();
+
     circle(r, |q, x, y| {
         if quads[q].contains(&s, &e, x, y) {
             pixels.push((c.0 + x, c.1 + y));
         }
     });
+
     pixels
 }
 
@@ -309,43 +331,52 @@ fn circle_rows(r: i32, skip_top: bool, skip_bottom: bool, fill: &mut impl RowFil
             fill.pixel(0, x, y);
             fill.pixel(1, -x, y);
             fill.step(y);
+
             let e = err;
             if e <= x {
                 x += 1;
                 err += x * 2 + 1;
             }
+
             if e > y || err > x {
                 fill.finish(y, true);
                 y += 1;
                 err += y * 2 + 1;
             }
+
             if y >= 0 {
                 break;
             }
         }
     }
+
     if skip_bottom {
         return;
     }
+
     let (mut x, mut y, mut err) = (-r, 0, 2 - 2 * r);
     loop {
         fill.pixel(2, x, y);
         fill.pixel(3, -x, y);
         fill.step(y);
+
         let e = err;
         if e <= y {
             fill.finish(y, false);
             y += 1;
             err += y * 2 + 1;
         }
+
         if e > x || err > y {
             x += 1;
             err += x * 2 + 1;
         }
+
         if x >= 0 {
             break;
         }
     }
+
     fill.finish(y, false);
 }
 
@@ -381,9 +412,11 @@ impl RowFill for Segment {
             } else {
                 (lo, hi)
             };
+
             let (cx, cy) = self.centre;
             self.rows.push((cy + y, cx + lo, cx + hi));
         }
+
         self.extent = (i32::MAX, i32::MIN);
         self.chord.new_row(y + 1);
     }
@@ -396,10 +429,12 @@ pub(crate) fn segment(c: (i32, i32), start: (i32, i32), end: (i32, i32)) -> Vec<
     // The chord ends where the end line reaches the circle.
     let e_at = e.walk_distance(r);
     let ((sx, sy), (ex, ey)) = (s.delta(), e_at.delta());
+
     let mut chord = Walk::new(sx, sy, ex, ey, (0, 0)).downward();
     chord.new_row(-r);
     let chord_q = quadrant((sx + ex) / 2, (sy + ey) / 2);
     let quads = std::array::from_fn(|n| Quadrant::new(n as u8, &s, &e_at, Some(chord_q)));
+
     let mut fill = Segment {
         centre: c,
         start: s,
@@ -409,9 +444,11 @@ pub(crate) fn segment(c: (i32, i32), start: (i32, i32), end: (i32, i32)) -> Vec<
         extent: (i32::MAX, i32::MIN),
         rows: Vec::new(),
     };
+
     let skip_top = quads[0].nothing && quads[1].nothing;
     let skip_bottom = quads[2].nothing && quads[3].nothing;
     circle_rows(r, skip_top, skip_bottom, &mut fill);
+
     fill.rows
 }
 
@@ -446,6 +483,7 @@ impl RowFill for Sector {
             } else {
                 &mut self.left
             };
+
             *side = (side.0.min(x), side.1.max(x));
         }
     }
@@ -460,20 +498,26 @@ impl RowFill for Sector {
             // The lower half tracks the edges it has shown afresh.
             (self.shown_left, self.shown_right) = (false, false);
         }
+
         self.upper = upper;
+
         let (sl, el) = (self.start_line, self.end_line);
         let (left, right) = (self.left, self.right);
+
         let has_left = left.0 <= 0;
         let has_right = right.1 >= 0;
         let mut px: Vec<i32> = Vec::with_capacity(4);
+
         if has_left || has_right || sl.in_row || el.in_row {
             if has_left {
                 px.push(left.0);
             }
+
             let (mut has_start, mut has_end) = (sl.in_row, el.in_row);
             self.shown_left |= has_left;
             self.shown_right |= has_right;
             let leftmost = self.start_leftmost;
+
             // Radii can reach a pixel past the circle: keep them inside.
             if upper {
                 if has_start && !self.shown_start {
@@ -500,9 +544,11 @@ impl RowFill for Sector {
                     }
                 }
             }
+
             self.shown_start |= has_start;
             self.shown_end |= has_end;
             let right_or = |line: &Walk| if has_right { right.1 } else { line.max_x };
+
             match (has_start, has_end) {
                 (true, true) => {
                     let (first, second) = if leftmost { (sl, el) } else { (el, sl) };
@@ -515,11 +561,13 @@ impl RowFill for Sector {
                         if !has_left {
                             px.push(first.min_x);
                         }
+
                         px.push(right_or(&second));
                     }
                 }
                 (true, false) | (false, true) => {
                     let line = if has_start { sl } else { el };
+
                     if !has_left {
                         px.push(line.min_x);
                     }
@@ -530,14 +578,17 @@ impl RowFill for Sector {
                         if !has_left {
                             px.push(right.0);
                         }
+
                         px.push(right.1);
                     }
                 }
             }
+
             if px.len() % 2 == 1 {
                 let last = px[px.len() - 1];
                 px.push(if has_left { left.1 } else { last });
             }
+
             let (cx, cy) = self.centre;
             if px.len() == 4 && px[1] == px[2] {
                 self.rows.push((cy + y, cx + px[0], cx + px[3]));
@@ -548,6 +599,7 @@ impl RowFill for Sector {
                 }
             }
         }
+
         self.left = (i32::MAX, i32::MIN);
         self.right = (i32::MAX, i32::MIN);
         self.start_line.new_row(y + 1);
@@ -560,16 +612,20 @@ impl RowFill for Sector {
 pub(crate) fn sector(c: (i32, i32), start: (i32, i32), end: (i32, i32)) -> Vec<(i32, i32, i32)> {
     let (s, e, r) = lines(c, start, end);
     let quads = std::array::from_fn(|n| Quadrant::new(n as u8, &s, &e, None));
+
     let ((sx, sy), (ex, ey)) = (s.delta(), e.walk_distance(r).delta());
     let start_leftmost = sx < ex;
+
     let skip_top = quads[0].nothing && quads[1].nothing;
     let skip_bottom = quads[2].nothing && quads[3].nothing;
     let first_row = if skip_top { 0 } else { -r };
+
     let radius = |x2, y2| {
         let mut w = Walk::new(0, 0, x2, y2, (0, 0)).downward();
         w.new_row(first_row);
         w
     };
+
     let mut fill = Sector {
         centre: c,
         start: s,
@@ -587,12 +643,15 @@ pub(crate) fn sector(c: (i32, i32), start: (i32, i32), end: (i32, i32)) -> Vec<(
         upper: true,
         rows: Vec::new(),
     };
+
     circle_rows(r, skip_top, skip_bottom, &mut fill);
+
     if skip_bottom {
         // One more row, the middle one.
         (fill.shown_left, fill.shown_right) = (false, false);
         fill.finish(0, true);
     }
+
     fill.rows
 }
 
@@ -608,6 +667,7 @@ mod tests {
         assert!(px.contains(&(50, 38)));
         assert!(!px.contains(&(62, 50)));
         assert!(px.iter().all(|&(x, y)| x >= 50 && y <= 50));
+
         // A full turn less a little is most of the circle; but an end
         // whose halved midpoint is still on the axis is in the start's
         // quadrant, on the wrong side: nothing.
@@ -619,6 +679,7 @@ mod tests {
     fn sector_and_segment_of_a_quarter() {
         let c = (50, 50);
         let sector = sector(c, (62, 50), (50, 26));
+
         // The sector reaches the centre; the segment stops at the chord.
         assert!(sector.iter().any(|&(y, x1, _)| y == 50 && x1 == 50));
         let segment = segment(c, (62, 50), (50, 26));

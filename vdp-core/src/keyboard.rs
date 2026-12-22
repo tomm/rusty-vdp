@@ -108,11 +108,13 @@ impl KeyboardState {
     /// is nearest to `rate_ms`.
     pub fn ps2_typematic(self) -> u8 {
         let delay = (self.delay_ms.clamp(250, 1000) / 250 - 1) as u8;
+
         let period_us = |c: u8| (8 + u32::from(c & 7)) * (1 << ((c >> 3) & 3)) * 1_000_000 / 240;
         let want = u32::from(self.rate_ms) * 1000;
         let rate = (0..32u8)
             .min_by_key(|&c| period_us(c).abs_diff(want))
             .unwrap_or(0);
+
         delay << 5 | rate
     }
 }
@@ -143,6 +145,7 @@ impl Ps2Decoder {
             self.pause_left -= 1;
             return (self.pause_left == 0).then_some(KeyEvent::down(KeyEvent::PAUSE));
         }
+
         match b {
             0xE0 => self.extended = true,
             0xF0 => self.release = true,
@@ -155,9 +158,11 @@ impl Ps2Decoder {
                 } else {
                     u16::from(code)
                 };
+
                 let down = !self.release;
                 self.extended = false;
                 self.release = false;
+
                 return Some(KeyEvent { scancode, down });
             }
         }
@@ -394,6 +399,7 @@ pub fn vk_to_ascii(key: u16, m: Modifiers, codepage: u16) -> u8 {
             None
         }
     };
+
     if m.ctrl {
         return match key {
             SPACE => 0x00,
@@ -409,6 +415,7 @@ pub fn vk_to_ascii(key: u16, m: Modifiers, codepage: u16) -> u8 {
             k => letter(k).map_or(0, |i| i + 1),
         };
     }
+
     match key {
         BACKSPACE => 0x08,
         RETURN | KP_ENTER => 0x0D,
@@ -519,10 +526,12 @@ impl Keyboard {
         let Some(down) = self.down.get(usize::from(key)) else {
             return false;
         };
+
         let r = down.get();
         if key == vk::PAUSE {
             down.set(false);
         }
+
         r
     }
 
@@ -549,6 +558,7 @@ impl Keyboard {
         let Some(mut item) = self.virtual_key(ev) else {
             return out;
         };
+
         let is_alt = matches!(item.vk, vk::LALT | vk::RALT);
         if !is_alt && self.modifiers.lalt {
             // Left Alt is down: a keypad digit adds to the number.
@@ -592,6 +602,7 @@ impl Keyboard {
     fn virtual_key(&mut self, ev: KeyEvent) -> Option<KeyItem> {
         self.record_scancode(ev);
         let before = self.modifiers;
+
         let mut key = if ev.scancode == KeyEvent::PAUSE {
             vk::PAUSE
         } else if ev.scancode & 0xFF00 == 0xE000 {
@@ -601,6 +612,7 @@ impl Keyboard {
         } else {
             vk::NONE
         };
+
         if key != vk::NONE {
             // Caps lock inverts letters.
             if self.modifiers.caps_lock {
@@ -610,6 +622,7 @@ impl Keyboard {
                     key = key - vk::UPPER_A + vk::LOWER_A;
                 }
             }
+
             key = self.alternate_vk(key, ev.down, self.layout);
             let mods = &mut self.modifiers;
             match key {
@@ -624,11 +637,13 @@ impl Keyboard {
                 _ => {}
             }
         }
+
         // Dead keys (only the layout's own, not those it inherits).
         if self.layout.dead_keys.contains(&key) {
             self.last_dead_key = key;
             key = vk::NONE;
         }
+
         if key != self.last_dead_key && key != vk::NONE {
             if let Some(d) = self
                 .layout
@@ -641,6 +656,7 @@ impl Keyboard {
                     self.last_dead_key = vk::NONE;
                 }
             }
+
             if !ev.down
                 && key != self.last_dead_key
                 && !matches!(key, vk::RSHIFT | vk::LSHIFT | vk::RALT)
@@ -648,9 +664,11 @@ impl Keyboard {
                 self.last_dead_key = vk::NONE;
             }
         }
+
         if key == vk::NONE {
             return None;
         }
+
         Some(KeyItem {
             vk: key,
             down: ev.down,
@@ -663,6 +681,7 @@ impl Keyboard {
     /// Note the bytes `ev` came as, over those of the last event.
     fn record_scancode(&mut self, ev: KeyEvent) {
         let [hi, lo] = ev.scancode.to_be_bytes();
+
         let bytes: &[u8] = match (ev.scancode, hi, ev.down) {
             (KeyEvent::PAUSE, _, _) => &[0xE1, 0x14, 0x77, 0xE1, 0xF0, 0x14, 0xF0, 0x77],
             (_, 0xE0, true) => &[0xE0, lo],
@@ -670,6 +689,7 @@ impl Keyboard {
             (_, _, true) => &[lo],
             (_, _, false) => &[0xF0, lo],
         };
+
         self.scancode[..bytes.len()].copy_from_slice(bytes);
         if bytes.len() < self.scancode.len() {
             self.scancode[bytes.len()] = 0;
@@ -685,15 +705,18 @@ impl Keyboard {
         } else {
             layout.scancodes
         };
+
         let mut key = table
             .iter()
             .find(|&&(c, _)| c == code)
             .map_or(vk::NONE, |&(_, v)| v);
+
         if key == vk::NONE
             && let Some(inherited) = layout.inherited
         {
             key = self.scancode_to_vk(code, extended, inherited);
         }
+
         if self.modifiers.num_lock && !self.modifiers.shift {
             key = match key {
                 vk::KP_DELETE => vk::KP_PERIOD,
@@ -710,6 +733,7 @@ impl Keyboard {
                 k => k,
             };
         }
+
         key
     }
 
@@ -717,10 +741,12 @@ impl Keyboard {
     /// modifiers held.
     fn alternate_vk(&mut self, key: u16, down: bool, layout: &LayoutDef) -> u16 {
         let mut r = vk::NONE;
+
         // A key going up that went down as itself.
         if !down && self.is_down(key) {
             r = key;
         }
+
         // Going up after the modifier that made it another key did: that
         // key, if down.
         if r == vk::NONE {
@@ -731,6 +757,7 @@ impl Keyboard {
                 }
             }
         }
+
         if r == vk::NONE {
             let m = self.modifiers;
             if let Some(a) = layout.alternates.iter().find(|a| {
@@ -743,11 +770,13 @@ impl Keyboard {
                 r = a.vk;
             }
         }
+
         if r == vk::NONE
             && let Some(inherited) = layout.inherited
         {
             r = self.alternate_vk(key, down, inherited);
         }
+
         if r == vk::NONE { key } else { r }
     }
 
@@ -819,6 +848,7 @@ mod tests {
                 KeyEvent::up(0xE06B)
             ]
         );
+
         // Replies are dropped; Pause is one event.
         assert_eq!(
             feed_all(
@@ -845,6 +875,7 @@ mod tests {
         let a = 0x1C;
         let shift = 0x12;
         let caps = 0x58;
+
         assert_eq!(
             type_keys(&mut kb, &[KeyEvent::down(a), KeyEvent::up(a)]),
             [
@@ -852,6 +883,7 @@ mod tests {
                 (vk::lower(b'a'), b'a', false)
             ]
         );
+
         let r = type_keys(
             &mut kb,
             &[
@@ -861,11 +893,14 @@ mod tests {
                 KeyEvent::up(a),
             ],
         );
+
         // Releasing 'A' after shift still reports 'A'.
         assert_eq!(r[1], (vk::upper(b'A'), b'A', true));
         assert_eq!(r[3].0, vk::upper(b'A'));
+
         type_keys(&mut kb, &[KeyEvent::down(caps), KeyEvent::up(caps)]);
         assert!(kb.modifiers.caps_lock);
+
         assert_eq!(
             kb.leds(),
             Leds {
@@ -873,8 +908,10 @@ mod tests {
                 ..Leds::default()
             }
         );
+
         assert_eq!(type_keys(&mut kb, &[KeyEvent::down(a)])[0].1, b'A');
         kb.decode(KeyEvent::up(a));
+
         let r = type_keys(&mut kb, &[KeyEvent::down(shift), KeyEvent::down(a)]);
         assert_eq!(r[1].1, b'a');
     }
@@ -888,6 +925,7 @@ mod tests {
             kb.decode(KeyEvent::up(code));
             r.ascii
         };
+
         kb.decode(shift);
         assert_eq!(typed(&mut kb, 0x1E), b'"'); // UK shift-2
         assert_eq!(typed(&mut kb, 0x26), 0xA3); // UK shift-3: pound
@@ -895,11 +933,14 @@ mod tests {
         assert_eq!(typed(&mut kb, 0x5D), b'~');
         assert_eq!(typed(&mut kb, 0x61), b'|');
         assert_eq!(typed(&mut kb, 0x16), b'!');
+
         kb.decode(KeyEvent::up(0x12));
         assert_eq!(typed(&mut kb, 0x5D), b'#');
         assert_eq!(typed(&mut kb, 0x61), b'\\');
+
         kb.layout = LayoutDef::from_region(1);
         kb.decode(shift);
+
         assert_eq!(typed(&mut kb, 0x1E), b'@');
         assert_eq!(typed(&mut kb, 0x26), b'#');
         assert_eq!(typed(&mut kb, 0x5D), b'|');
@@ -911,19 +952,25 @@ mod tests {
         kb.decode(KeyEvent::down(0x14)); // left ctrl
         let c = kb.decode(KeyEvent::down(0x21)).remove(0);
         assert_eq!((c.ascii, c.modifiers.ctrl), (3, true));
+
         kb.decode(KeyEvent::up(0x21));
         kb.decode(KeyEvent::up(0x14));
+
         let esc = kb.decode(KeyEvent::down(0x76)).remove(0);
         assert_eq!((esc.vk, esc.ascii), (vk::ESCAPE, 0x1B));
+
         let left = kb.decode(KeyEvent::down(0xE06B)).remove(0);
         assert_eq!(
             (left.vk, left.ascii, agon_keycode(&left)),
             (vk::LEFT, 0, 0x08)
         );
+
         let bs = kb.decode(KeyEvent::down(0x66)).remove(0);
         assert_eq!((bs.ascii, agon_keycode(&bs)), (0x08, 0x7F));
+
         let ret = kb.decode(KeyEvent::down(0x5A)).remove(0);
         assert_eq!(ret.ascii, 0x0D);
+
         // The fake shift around some extended keys has no key.
         assert!(kb.decode(KeyEvent::down(0xE012)).is_empty());
     }
@@ -933,6 +980,7 @@ mod tests {
         let mut kb = Keyboard::new();
         let s = kb.decode(KeyEvent::down(0x12)).remove(0);
         assert_eq!((s.vk, s.modifiers.bits()), (vk::LSHIFT, 0));
+
         let a = kb.decode(KeyEvent::down(0x1C)).remove(0);
         assert_eq!(a.modifiers.bits(), 0b10);
     }
@@ -942,10 +990,13 @@ mod tests {
         let mut kb = Keyboard::new();
         assert_eq!(kb.decode(KeyEvent::down(0x69)).remove(0).vk, vk::KP_END);
         kb.decode(KeyEvent::up(0x69));
+
         kb.decode(KeyEvent::down(0x77));
         kb.decode(KeyEvent::up(0x77));
+
         let one = kb.decode(KeyEvent::down(0x69)).remove(0);
         assert_eq!((one.vk, one.ascii), (vk::KP_0 + 1, b'1'));
+
         assert_eq!(kb.leds().ps2_bits(), 0b010);
         assert_eq!(kb.leds().agon_bits(), 0b100);
     }
@@ -979,31 +1030,37 @@ mod tests {
     fn german_layout_altgr_and_dead_keys() {
         let mut kb = Keyboard::new();
         kb.layout = LayoutDef::from_region(2);
+
         // Y and Z swapped.
         let mut ev = vec![];
         ev.extend(tap(0x35));
         ev.extend(tap(0x1A));
+
         // AltGr-Q: @.
         ev.extend([KeyEvent::down(0xE011)]);
         ev.extend(tap(0x15));
         ev.extend([KeyEvent::up(0xE011)]);
+
         // ^ (dead) then E: ê; then ^ then space: ^.
         ev.extend(tap(0x0E));
         ev.extend(tap(0x24));
         ev.extend(tap(0x0E));
         ev.extend(tap(0x29));
         assert_eq!(chars(&mut kb, &ev), [b'z', b'y', b'@', 0xEA, b'^']);
+
         // The same in code page 437.
         kb.codepage = 437;
         let mut ev = vec![];
         ev.extend(tap(0x0E));
         ev.extend(tap(0x24));
+
         assert_eq!(chars(&mut kb, &ev), [0x88]);
     }
 
     #[test]
     fn alt_and_keypad_type_a_character() {
         let mut kb = Keyboard::new();
+
         let mut items = kb.decode(KeyEvent::down(0x11));
         // 6 and 5 on the keypad (num lock off): no keys of their own.
         for c in [0x74, 0x73] {
@@ -1011,8 +1068,10 @@ mod tests {
             items.extend(kb.decode(KeyEvent::up(c)));
         }
         assert_eq!(items.len(), 1);
+
         let items = kb.decode(KeyEvent::up(0x11));
         let got: Vec<_> = items.iter().map(|i| (i.vk, i.down, i.ascii)).collect();
+
         assert_eq!(
             got,
             [
@@ -1028,6 +1087,7 @@ mod tests {
         let mut kb = Keyboard::new();
         kb.layout = LayoutDef::from_region(8);
         assert_eq!(kb.decode(KeyEvent::down(0x13))[0].vk, 256);
+
         assert_eq!(chars(&mut kb, &tap(0x6A)), []); // Yen: not in 1252.
     }
 
@@ -1040,6 +1100,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(fast.ps2_typematic(), 0x00);
+
         let slow = KeyboardState {
             delay_ms: 1000,
             rate_ms: 500,

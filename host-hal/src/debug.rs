@@ -37,6 +37,7 @@ impl DebugCounters {
         let now = Instant::now();
         let cpu_period = now - self.last;
         self.last = now;
+
         let mut ticks = HashMap::new();
         let tasks = threads()
             .into_iter()
@@ -48,6 +49,7 @@ impl DebugCounters {
             })
             .collect();
         self.ticks = ticks;
+
         DebugStatus {
             uptime: now - self.started,
             memory: memory(),
@@ -76,6 +78,7 @@ fn memory() -> Vec<MemoryStats> {
         return Vec::new();
     };
     let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+
     let mut memory = Vec::new();
     if let Some(used) = kb_field(&status, "VmRSS") {
         memory.push(MemoryStats {
@@ -87,6 +90,7 @@ fn memory() -> Vec<MemoryStats> {
             largest_free: None,
         });
     }
+
     if let Some(used) = kb_field(&status, "VmSize") {
         memory.push(MemoryStats {
             name: "Virtual".into(),
@@ -97,6 +101,7 @@ fn memory() -> Vec<MemoryStats> {
             largest_free: None,
         });
     }
+
     memory
 }
 
@@ -106,10 +111,12 @@ fn threads() -> Vec<(u32, TaskStats, u64)> {
     let Ok(dir) = fs::read_dir("/proc/self/task") else {
         return Vec::new();
     };
+
     dir.filter_map(|entry| {
         let entry = entry.ok()?;
         let tid = entry.file_name().to_str()?.parse().ok()?;
         let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
+
         parse_stat(&stat).map(|(task, ticks)| (tid, task, ticks))
     })
     .collect()
@@ -123,9 +130,11 @@ fn parse_stat(stat: &str) -> Option<(TaskStats, u64)> {
     let open = stat.find('(')?;
     let close = stat.rfind(')')?;
     let name = stat.get(open + 1..close)?.to_string();
+
     let fields: Vec<&str> = stat.get(close + 1..)?.split_whitespace().collect();
     let field = |n: usize| fields.get(n - 3).copied();
     let ticks = field(14)?.parse::<u64>().ok()? + field(15)?.parse::<u64>().ok()?;
+
     let state = match field(3)? {
         "R" => TaskState::Running,
         "S" | "D" | "I" => TaskState::Blocked,
@@ -133,6 +142,7 @@ fn parse_stat(stat: &str) -> Option<(TaskStats, u64)> {
         "X" | "Z" => TaskState::Deleted,
         _ => TaskState::Unknown,
     };
+
     let task = TaskStats {
         name,
         core: None,
@@ -141,6 +151,7 @@ fn parse_stat(stat: &str) -> Option<(TaskStats, u64)> {
         state,
         cpu_time: Duration::ZERO,
     };
+
     Some((task, ticks))
 }
 

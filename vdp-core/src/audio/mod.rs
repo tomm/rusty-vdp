@@ -103,6 +103,7 @@ impl Synth {
         for c in channels.iter_mut().take(DEFAULT_CHANNELS) {
             *c = Some(Channel::new(rate));
         }
+
         Self {
             rate,
             master_volume: DEFAULT_MASTER_VOLUME,
@@ -145,6 +146,7 @@ impl Synth {
                 }
                 self.terminal_voice.tick(now);
             }
+
             *o = self.mix();
         }
     }
@@ -155,6 +157,7 @@ impl Synth {
     fn mix(&mut self) -> u8 {
         let mut sum = 0i32;
         let mut total_volume = 0i32;
+
         let voices = self.channels.iter_mut().flatten();
         for w in voices
             .chain([&mut self.terminal_voice])
@@ -165,11 +168,13 @@ impl Synth {
                 total_volume += i32::from(w.volume);
             }
         }
+
         let scale = if total_volume != 0 {
             (127 * 127 / total_volume).min(127)
         } else {
             127
         };
+
         let sample = sum * scale / 127 * i32::from(self.master_volume) / 127;
         (sample + 127) as u8
     }
@@ -197,6 +202,7 @@ impl Synth {
             }
             return self.master_volume as u8;
         }
+
         let now = self.now;
         self.channel(channel)
             .map_or(255, |c| c.set_volume(volume, now))
@@ -214,6 +220,7 @@ impl Synth {
         if !self.channel_enabled(channel) {
             return 0;
         }
+
         let sample = |synth: &Self, id| {
             synth
                 .samples
@@ -222,6 +229,7 @@ impl Synth {
                 .flatten()
                 .map(Waveform::sample)
         };
+
         let (waveform, waveform_type) = match waveform {
             0 => (
                 Some(Waveform::periodic(Shape::Square { duty: 127 })),
@@ -236,13 +244,16 @@ impl Synth {
             n if n < 0 => (sample(self, sample_buffer(n)), WAVE_SAMPLE),
             _ => (None, 0),
         };
+
         let Some(waveform) = waveform else {
             return 0;
         };
+
         let rate = self.rate;
         if let Some(c) = self.channel(channel) {
             c.set_waveform(waveform, waveform_type, rate);
         }
+
         1
     }
 
@@ -260,9 +271,11 @@ impl Synth {
             b'5' => (Waveform::vic_noise(), WAVE_VICNOISE),
             _ => return,
         };
+
         let rate = self.rate;
         let voice = &mut self.terminal_voice;
         voice.set_waveform(waveform, waveform_type, rate);
+
         let duration = if duration == 0 { 65535 } else { duration };
         voice.play_note(volume & 0x7f, frequency, duration);
     }
@@ -287,10 +300,12 @@ impl Synth {
             } else {
                 u32::from(rate)
             };
+
             // agon-vdp cannot run at 0 Hz either (it divides by the rate).
             if rate == 0 {
                 return 1;
             }
+
             self.rate = rate;
             self.ms_fraction = 0;
             self.master_volume = DEFAULT_MASTER_VOLUME;
@@ -298,12 +313,15 @@ impl Synth {
                 c.set_rate(rate);
             }
             self.terminal_voice.set_rate(rate);
+
             return 1;
         }
+
         // A waveform rate of 0 would hang sample playback.
         if rate == 0 {
             return 0;
         }
+
         self.channel(channel).map_or(0, |c| {
             c.set_rate(u32::from(rate));
             1
@@ -334,6 +352,7 @@ impl Synth {
         if self.disable(channel) == 0 {
             return 0;
         }
+
         self.enable(channel)
     }
 
@@ -408,6 +427,7 @@ impl Synth {
         } else {
             length as i32
         };
+
         self.with_sample(id, |s| s.set_repeat_length(length))
     }
 
@@ -486,6 +506,7 @@ mod tests {
         let mut synth = Synth::new();
         render(&mut synth, 16384);
         assert_eq!(synth.now_ms(), 1000);
+
         // Not a whole number of samples per ms: 16.384.
         render(&mut synth, 16);
         assert_eq!(synth.now_ms(), 1000);
@@ -499,18 +520,23 @@ mod tests {
         // 256 Hz square at volume 127, for 100 ms.
         assert_eq!(synth.play_note(0, 127, 256, 100), 1);
         assert_eq!(synth.status(0), STATUS_PLAYING);
+
         // Busy until it ends.
         assert_eq!(synth.play_note(0, 127, 256, 100), 0);
+
         let out = render(&mut synth, samples_for_ms(50));
         assert_eq!(synth.status(0), STATUS_ACTIVE | STATUS_PLAYING);
+
         // Starts at the first ms tick, with the 17th sample. One channel
         // at volume 127: full scale, then master volume 100.
         let start = 16;
         assert!(out[..start].iter().all(|&s| s == SILENCE));
+
         let high = (127 * 100 / 127 + 127) as u8;
         let low = (-127 * 100 / 127 + 127) as u8;
         assert_eq!(&out[start..start + 32], &[high; 32]);
         assert_eq!(&out[start + 32..start + 64], &[low; 32]);
+
         render(&mut synth, samples_for_ms(51));
         assert_eq!(synth.status(0), 0);
         assert!(render(&mut synth, 100).iter().all(|&s| s == SILENCE));
@@ -530,10 +556,12 @@ mod tests {
         let mut synth = Synth::new();
         synth.play_note(1, 64, 440, 65535);
         render(&mut synth, 1000);
+
         assert_eq!(
             synth.status(1),
             STATUS_ACTIVE | STATUS_PLAYING | STATUS_INDEFINITE
         );
+
         assert_eq!(synth.set_volume(1, 0), 0);
         assert_eq!(synth.status(1), 0);
     }
@@ -547,6 +575,7 @@ mod tests {
         let sounding = |s: &[u8]| s.iter().any(|&v| v != SILENCE);
         assert!(sounding(&out[..rate / 20]));
         assert!(!sounding(&out[rate * 3 / 20..]));
+
         // An unknown waveform plays nothing.
         synth.play_terminal_sound(b'9', 440, 100, 64);
         assert!(!sounding(&render(&mut synth, rate / 20)));
@@ -556,6 +585,7 @@ mod tests {
     fn mixer_scales_by_total_volume() {
         let mut synth = Synth::new();
         synth.set_volume(ALL_CHANNELS, 127);
+
         // Two square waves in phase at volume 127 each: the sum (254) is
         // scaled by 127 * 127 / 254 = 63, giving 126.
         synth.play_note(0, 127, 256, 65535);
@@ -570,6 +600,7 @@ mod tests {
         assert_eq!(synth.set_volume(ALL_CHANNELS, 255), 100);
         assert_eq!(synth.set_volume(ALL_CHANNELS, 200), 127);
         assert_eq!(synth.set_volume(ALL_CHANNELS, 0), 0);
+
         synth.play_note(0, 127, 256, 65535);
         assert!(render(&mut synth, 100).iter().all(|&s| s == SILENCE));
     }
@@ -589,14 +620,17 @@ mod tests {
         for w in 0..=5 {
             assert_eq!(synth.set_waveform(0, w, 0), 1, "waveform {w}");
         }
+
         assert_eq!(synth.set_waveform(0, 6, 0), 0);
         assert_eq!(synth.set_waveform(0, -1, 0), 0); // no sample yet
+
         synth.insert_sample(
             sample_buffer(-1),
             Sample::new(vec![crate::buffers::BlockData::new(vec![1])], 0, 16384, 0),
         );
         assert_eq!(synth.set_waveform(0, -1, 0), 1);
         assert_eq!(synth.set_waveform(0, 8, 0xFB00), 1);
+
         assert_eq!(synth.clear_sample(0xFB00), 0);
         assert_eq!(synth.clear_sample(0xFB00), 0);
         assert_eq!(synth.clear_sample(0xFB01), 1);
@@ -607,6 +641,7 @@ mod tests {
     fn sample_plays_through_once_with_duration_zero() {
         let mut synth = Synth::new();
         synth.set_volume(ALL_CHANNELS, 127);
+
         // 164 samples at 16384 Hz: 10 ms.
         let data: Vec<u8> = (0..164).map(|i| if i < 82 { 228 } else { 28 }).collect();
         let id = sample_buffer(-1);
@@ -619,11 +654,14 @@ mod tests {
                 0,
             ),
         );
+
         assert_eq!(synth.set_waveform(0, -1, 0), 1);
         synth.play_note(0, 127, 0, 0);
+
         let out = render(&mut synth, samples_for_ms(5));
         // Starts at the first tick with the first sample: 228 - 128 = 100.
         assert_eq!(out[16], 127 + 100);
+
         render(&mut synth, samples_for_ms(10));
         assert_eq!(synth.status(0), 0);
     }
@@ -632,6 +670,7 @@ mod tests {
     fn adsr_envelope_shapes_volume() {
         let mut synth = Synth::new();
         synth.set_volume(ALL_CHANNELS, 127);
+
         let env = VolumeEnvelope::Adsr {
             attack: 10,
             decay: 0,
@@ -640,20 +679,26 @@ mod tests {
         };
         synth.set_volume_envelope(0, Some(env));
         synth.play_note(0, 127, 256, 20);
+
         let peak = |out: &[u8]| out.iter().map(|&s| s.abs_diff(127)).max().unwrap();
+
         let attack = render(&mut synth, samples_for_ms(2));
         assert!(peak(&attack) < 30, "attack starts quietly");
+
         let sustain = render(&mut synth, samples_for_ms(15));
         assert_eq!(peak(&sustain), 127);
+
         assert_eq!(
             synth.status(0) & STATUS_HAS_VOLUME_ENVELOPE,
             STATUS_HAS_VOLUME_ENVELOPE
         );
+
         render(&mut synth, samples_for_ms(10));
         assert_eq!(
             synth.status(0) & (STATUS_ACTIVE | STATUS_PLAYING),
             STATUS_ACTIVE
         );
+
         render(&mut synth, samples_for_ms(5));
         assert_eq!(synth.status(0) & STATUS_ACTIVE, 0);
     }
@@ -671,8 +716,10 @@ mod tests {
             false,
             false,
         );
+
         synth.set_frequency_envelope(0, Some(env));
         synth.play_note(0, 127, 256, 65535);
+
         // After 10 ms the frequency is 512 Hz: a period of 32 samples.
         render(&mut synth, samples_for_ms(20));
         let out = render(&mut synth, 65);

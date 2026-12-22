@@ -59,12 +59,14 @@ pub const DEFAULT_PALETTE_64: [Rgb222; 64] = {
         0x2C, 0x2D, 0x2E, 0x2F, 0x31, 0x32, 0x34, 0x35, //
         0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3D, 0x3E, //
     ];
+
     let mut palette = [Rgb222::BLACK; 64];
     let mut i = 0;
     while i < 64 {
         palette[i] = Rgb222::new(RAW[i]);
         i += 1;
     }
+
     palette
 };
 
@@ -220,6 +222,7 @@ impl VideoMode {
     /// teletext (see [`VideoMode::is_teletext`]).
     pub fn by_number(mode: u8, legacy: bool) -> Option<VideoMode> {
         use Modeline as M;
+
         let (colours, modeline) = match (mode & 0x7f, legacy && mode < 128) {
             (0, true) => (2, M::SVGA_1024X768_60HZ),
             (0, false) => (16, M::VGA_640X480_60HZ),
@@ -258,6 +261,7 @@ impl VideoMode {
             (30, _) => (2, M::QSVGA_640X256_60HZ),
             _ => return None,
         };
+
         let double_buffered = mode >= 128;
         // agon-vdp's double-buffered modes (129-158, not legacy): those that
         // fit in memory twice over.
@@ -269,6 +273,7 @@ impl VideoMode {
         {
             return None;
         }
+
         Some(VideoMode::new(mode, colours, modeline, double_buffered))
     }
 
@@ -343,6 +348,7 @@ impl HwSprite {
             if a == 0 {
                 return None;
             }
+
             let c = |k| self.data.get(i * 4 + k).map(|v| v >> 6);
             Some(Rgb222::from_levels(c(0)?, c(1)?, c(2)?))
         } else {
@@ -361,11 +367,13 @@ impl HwSprite {
         if row < 0 || row >= i32::from(self.height) {
             return None;
         }
+
         let x0 = i32::from(self.x).max(0);
         let x1 = (i32::from(self.x) + i32::from(self.width)).min(i32::from(screen_width));
         if x1 <= x0 {
             return None;
         }
+
         let first = row as usize * usize::from(self.width) + (x0 - i32::from(self.x)) as usize;
         Some((x0 as usize, first, (x1 - x0) as usize))
     }
@@ -393,6 +401,7 @@ pub fn clip_rect(
     if x >= width || y >= height || w == 0 || h == 0 {
         return None;
     }
+
     Some((x, y, w.min(width - x), h.min(height - y)))
 }
 
@@ -413,8 +422,10 @@ pub fn clip_copy(
     if src_x.max(dst_x) >= width || src_y.max(dst_y) >= height || w == 0 || h == 0 {
         return None;
     }
+
     let w = w.min(width - src_x).min(width - dst_x);
     let h = h.min(height - src_y).min(height - dst_y);
+
     Some((src_x, src_y, w, h, dst_x, dst_y))
 }
 
@@ -437,6 +448,7 @@ pub fn test_pattern_pixel(width: u16, height: u16, x: u16, y: u16) -> u8 {
     if x == 0 || y == 0 || x == width - 1 || y == height - 1 {
         return PATTERN_BORDER;
     }
+
     let (ox, oy) = pattern_origin(width, height);
     let (gx, gy) = (x.wrapping_sub(ox), y.wrapping_sub(oy));
     if gx < 8 * PATTERN_BLOCK_W && gy < 8 * PATTERN_BLOCK_H {
@@ -453,6 +465,7 @@ pub(crate) fn test_pattern_rects(width: u16, height: u16) -> Vec<(u16, u16, u16,
         (0, 0, width, height, PATTERN_BORDER),
         (1, 1, width - 2, height - 2, 0),
     ];
+
     let (ox, oy) = pattern_origin(width, height);
     for i in 0..64u16 {
         let (col, row) = (i % 8, i / 8);
@@ -464,6 +477,7 @@ pub(crate) fn test_pattern_rects(width: u16, height: u16) -> Vec<(u16, u16, u16,
             i as u8,
         ));
     }
+
     rects
 }
 
@@ -485,6 +499,7 @@ mod tests {
         for c in DEFAULT_PALETTE_64 {
             seen[c.bits() as usize] = true;
         }
+
         assert!(seen.iter().all(|&s| s));
         assert_eq!(DEFAULT_PALETTE_64[1], Rgb222::new(0x20)); // dark red
         assert_eq!(DEFAULT_PALETTE_64[15], Rgb222::WHITE);
@@ -501,6 +516,7 @@ mod tests {
         assert_eq!(m.v_total(), 262);
         assert_eq!(m.scanlines(), 524);
         assert!((m.refresh_hz() - 60.11).abs() < 0.01);
+
         // 400 clocks x 524 lines at 12.6 MHz.
         assert!((m.frame_period_us() - 400.0 * 524.0 / 12.6).abs() < 1e-9);
     }
@@ -514,25 +530,30 @@ mod tests {
     #[test]
     fn mode_table_matches_agon_vdp() {
         let m = |n, legacy| VideoMode::by_number(n, legacy).map(|m| m.info.to_packet());
+
         // width, height, cols, rows, colours, mode
         assert_eq!(m(0, false), Some([128, 2, 224, 1, 80, 60, 16, 0]));
         assert_eq!(m(0, true), Some([0, 4, 0, 3, 128, 96, 2, 0]));
         assert_eq!(m(3, false), Some([128, 2, 240, 0, 80, 30, 64, 3]));
         assert_eq!(m(19, false), Some([0, 4, 0, 3, 128, 96, 4, 19]));
         assert_eq!(m(27, false), Some([128, 2, 0, 1, 80, 32, 64, 27]));
+
         // The packet MOS gets has the size in teletext characters (40x25).
         assert_eq!(m(7, false), Some([128, 2, 224, 1, 80, 60, 16, 7]));
         assert!(VideoMode::by_number(7, false).unwrap().is_teletext());
         assert_eq!(m(31, false), None);
+
         // Double-buffered versions, where agon-vdp has them.
         assert_eq!(m(129, true), Some([128, 2, 224, 1, 80, 60, 4, 129]));
         assert!(VideoMode::by_number(136, false).unwrap().double_buffered);
         assert_eq!(m(128, false), None);
         assert_eq!(m(147, false), None);
+
         let supported = (0..=255)
             .filter(|&n| VideoMode::by_number(n, false).is_some())
             .count();
         assert_eq!(supported, 31 + 23);
+
         // QuadScan: 640x256 is 1068 lines a frame.
         assert_eq!(Modeline::QSVGA_640X256_60HZ.scanlines(), 1068);
         for n in 0..=255 {

@@ -197,6 +197,7 @@ impl Teletext {
             b'`' => b'#',
             c => c,
         } & 0x7f;
+
         if self.flags & FLAG_GRAPH != 0 && c & 0x20 != 0 {
             // Characters 0x20-0x3F and 0x60-0x7F are graphics.
             if self.flags & FLAG_SEPARATE != 0 {
@@ -215,6 +216,7 @@ impl Teletext {
         let blank = f & FLAG_CONCEAL != 0
             || (f & FLAG_DHLOW != 0 && f & FLAG_HEIGHT == 0)
             || (f & FLAG_FLASH != 0 && !self.flash_phase);
+
         self.ops.push(Op::Char {
             col: col as u8,
             row: row as u8,
@@ -239,6 +241,7 @@ impl Teletext {
             } else {
                 0
             };
+
             let old_dh = self.dh[row];
             if op == LineOp::Update && self.dh[row] == DH_TOP {
                 // A control code changed: work out the double height of
@@ -248,14 +251,17 @@ impl Teletext {
                     self.dh[row + 1] = DH_NONE;
                 }
             }
+
             self.bg = BLACK;
             self.fg = WHITE;
+
             let mut held = 0u8;
             for i in 0..max_col {
                 let c = self.buf[row * COLS + i];
                 if op == LineOp::Update && i == col {
                     redraw = true;
                 }
+
                 if !is_control(c) {
                     let t = self.translate(c);
                     held = if t >= 128 { t } else { 0 };
@@ -264,6 +270,7 @@ impl Teletext {
                     }
                     continue;
                 }
+
                 // Codes that act on their own cell.
                 match c & 0x7f {
                     0x09 => {
@@ -298,6 +305,7 @@ impl Teletext {
                     0x1E => self.flags |= FLAG_HOLD,
                     _ => {}
                 }
+
                 if redraw {
                     let shown = if held != 0 && self.flags & FLAG_HOLD != 0 {
                         held
@@ -306,6 +314,7 @@ impl Teletext {
                     };
                     self.display(i, row, shown);
                 }
+
                 // Codes that act from the next cell.
                 match c & 0x7f {
                     code @ 0x01..=0x07 => {
@@ -330,6 +339,7 @@ impl Teletext {
                     _ => {}
                 }
             }
+
             row += 1;
             col = 0;
             // agon-vdp goes on past the last row, reading past the end of
@@ -346,15 +356,18 @@ impl Teletext {
         let Some((cx, cy)) = self.cell(x, y) else {
             return;
         };
+
         let i = cy * COLS + cx;
         let old = self.buf[i];
         self.buf[i] = c;
+
         if is_control(c) || is_control(old) || (cx < COLS - 1 && is_control(self.buf[i + 1])) {
             // A control code added or removed: redraw from here on.
             self.process_line(cy, cx, LineOp::Update);
             self.last_row = -1;
             return;
         }
+
         if cx as i32 != self.last_col + 1 || cy as i32 != self.last_row {
             // Not just along from the last character: work out the state.
             // (agon-vdp only notes the cell scanned to, so every other
@@ -363,6 +376,7 @@ impl Teletext {
             self.last_col = cx as i32;
             self.last_row = cy as i32;
         }
+
         let t = self.translate(c);
         self.display(cx, cy, t);
     }
@@ -376,6 +390,7 @@ impl Teletext {
             self.buf.copy_within(COLS.., 0);
             self.buf[(ROWS - 1) * COLS..].fill(b' ');
             self.last_row -= 1;
+
             self.dh.copy_within(1.., 0);
             self.dh[ROWS - 1] = if self.dh[ROWS - 2] == DH_TOP {
                 DH_BOTTOM
@@ -383,6 +398,7 @@ impl Teletext {
                 DH_NONE
             };
             self.ops.push(Op::ScrollUp);
+
             if self.dh[0] == DH_BOTTOM {
                 // The top row was the bottom half of a double height row.
                 self.dh[0] = DH_TOP;
@@ -391,6 +407,7 @@ impl Teletext {
             }
             return;
         }
+
         let w = r + 1 - l;
         if y < 0 {
             for row in t..b {
@@ -417,6 +434,7 @@ impl Teletext {
                 self.buf[s + l] = b' ';
             }
         }
+
         self.repaint();
     }
 
@@ -432,6 +450,7 @@ impl Teletext {
     pub fn cls(&mut self) {
         self.last_row = -1;
         self.last_col = -1;
+
         let (l, r, t, b) = (self.left, self.right, self.top, self.bottom);
         if l == 0 && r == COLS - 1 && t == 0 && b == ROWS - 1 {
             self.buf.fill(b' ');
@@ -449,6 +468,7 @@ impl Teletext {
     /// (agon-vdp's `flash`, done as the text cursor flashes).
     pub fn flash(&mut self) {
         self.flash_phase = !self.flash_phase;
+
         let mut updated = false;
         for row in 0..ROWS {
             if self.buf[row * COLS..(row + 1) * COLS]
@@ -459,6 +479,7 @@ impl Teletext {
                 updated = true;
             }
         }
+
         if updated && self.last_row >= 0 {
             // Back to the state for the next character written.
             let (row, col) = (self.last_row as usize, self.last_col.max(0) as usize);
@@ -485,12 +506,14 @@ pub fn glyph_row(height: u8, c: u8, half: Half, row: u8) -> u16 {
         // Never drawn: agon-vdp leaves these glyphs unset.
         return 0;
     }
+
     let src = match half {
         Half::Normal => row,
         Half::Top => row / 2,
         Half::Bottom if height == 20 => 10 + row / 2,
         Half::Bottom => 9 + row.div_ceil(2),
     };
+
     normal_row(height, c, src)
 }
 
@@ -499,6 +522,7 @@ fn normal_row(height: u8, c: u8, row: u8) -> u16 {
     if c >= 128 {
         return graphics_row(height, c, row);
     }
+
     // The UK teletext character set where it differs from ASCII.
     let src = match c {
         b'#' => 163,  // Pound sign.
@@ -515,6 +539,7 @@ fn normal_row(height: u8, c: u8, row: u8) -> u16 {
         127 => 129,   // Block.
         c => c,
     };
+
     // Stored with the left 8 pixels in the low byte.
     TTXT_FONT[usize::from(src)][usize::from(row)].swap_bytes()
 }
@@ -527,19 +552,23 @@ fn graphics_row(height: u8, c: u8, row: u8) -> u16 {
     let pattern = (c & 0x1f) | if c >= 192 { 0x20 } else { 0 };
     let contiguous = c & 0x20 == 0;
     let bands: [u8; 3] = if height == 19 { [6, 7, 6] } else { [7, 6, 7] };
+
     let (mut band, mut start) = (0, 0);
     while band < 2 && row >= start + bands[band] {
         start += bands[band];
         band += 1;
     }
+
     // Separated blocks leave the first and last rows of their band clear,
     // and a pixel each side.
     let inner = row != start && row != start + bands[band] - 1;
+
     let byte = |dot: u8| match (dot & 1 != 0, contiguous, inner) {
         (true, true, _) => 0xffu16,
         (true, false, true) => 0x7e,
         _ => 0,
     };
+
     byte(pattern >> (2 * band)) << 8 | byte(pattern >> (2 * band + 1))
 }
 
@@ -583,9 +612,11 @@ impl<H: Hal> RustyVdp<H> {
         if !self.ttxt_mode {
             return;
         }
+
         let Some(t) = self.teletext.as_mut() else {
             return;
         };
+
         f(t);
         let height = t.height();
         let mut ops = std::mem::take(&mut t.ops);
@@ -609,6 +640,7 @@ impl<H: Hal> RustyVdp<H> {
                 Op::ScrollUp => self.scroll_region(region, 0, -i32::from(height)),
             }
         }
+
         ops.clear();
         if let Some(t) = self.teletext.as_mut() {
             t.ops = ops;
@@ -628,27 +660,33 @@ impl<H: Hal> RustyVdp<H> {
         bg: Rgb222,
     ) {
         self.hide_sprites();
+
         // agon-vdp leaves the canvas's pen and brush in these colours.
         self.fabgl_canvas.pen = fg.to_rgb888();
         self.fabgl_canvas.brush = bg.to_rgb888();
+
         let (w, h) = (i32::from(CHAR_WIDTH), i32::from(height));
         let (x, y) = (i32::from(col) * w, i32::from(row) * h);
         let cell = Rect::new(x, y, x + w - 1, y + h - 1);
+
         let Some(vis) = cell
             .intersect(&self.text.clip)
             .and_then(|r| r.intersect(&self.screen_rect()))
         else {
             return;
         };
+
         let (fg, bg) = (self.palette.pixel(fg), self.palette.pixel(bg));
         let mut span = [0u8; CHAR_WIDTH as usize];
         let n = vis.width() as usize;
+
         for py in vis.y1..=vis.y2 {
             let bits = glyph_row(height, c, half, (py - y) as u8);
             for (i, p) in span[..n].iter_mut().enumerate() {
                 let px = (vis.x1 - x) as usize + i;
                 *p = if bits & (0x8000 >> px) != 0 { fg } else { bg };
             }
+
             self.hal
                 .video_write_span(vis.x1 as u16, py as u16, &span[..n]);
         }
@@ -695,6 +733,7 @@ mod tests {
                 m.insert((col, row), (c, half, fg, bg));
             }
         }
+
         m
     }
 
@@ -704,6 +743,7 @@ mod tests {
         // ASCII # shows the hash glyph, stored in place of _.
         assert_eq!(t.translate(b'#'), b'_');
         assert_eq!(glyph(&t, b'_', Half::Normal)[5], 0x3ffc);
+
         let a: Vec<u16> = TTXT_FONT[65][..19].iter().map(|w| w.swap_bytes()).collect();
         assert_eq!(glyph(&t, b'A', Half::Normal), a);
     }
@@ -716,6 +756,7 @@ mod tests {
             .collect();
         assert_eq!(&g[..6], &[0xff00; 6]);
         assert!(g[6..].iter().all(|&r| r == 0));
+
         // Separated: the band's first and last rows clear, 0x7e between.
         let g: Vec<u16> = (0..19)
             .map(|r| glyph_row(19, 160 + 1, Half::Normal, r))
@@ -723,12 +764,14 @@ mod tests {
         assert_eq!(g[0], 0);
         assert_eq!(&g[1..5], &[0x7e00; 4]);
         assert_eq!(g[5], 0);
+
         // Pattern 32+i: bottom right.
         let g: Vec<u16> = (0..19)
             .map(|r| glyph_row(19, 192, Half::Normal, r))
             .collect();
         assert!(g[..13].iter().all(|&r| r == 0));
         assert_eq!(&g[13..], &[0x00ff; 6]);
+
         // 20 rows: bands of 7, 6, 7.
         assert_eq!(glyph_row(20, 128 + 4, Half::Normal, 7), 0xff00);
         assert_eq!(glyph_row(20, 128 + 4, Half::Normal, 6), 0);
@@ -766,6 +809,7 @@ mod tests {
         assert_eq!(d[&(0, 0)], (b' ', Half::Normal, WHITE, BLACK));
         assert_eq!(d[&(1, 0)], (b'A', Half::Normal, RED, BLACK));
         assert_eq!(d[&(2, 0)], (b'B', Half::Normal, RED, BLACK));
+
         // Inserting a code before redraws the rest of the row.
         t.ops.clear();
         t.draw_char(0, 0, 0x82);
@@ -782,6 +826,7 @@ mod tests {
         let d = drawn(&t);
         assert_eq!(d[&(1, 1)].3, BLUE);
         assert_eq!(d[&(3, 1)], (b'a', Half::Normal, WHITE, BLUE));
+
         let mut t = page();
         write(&mut t, 0, 0, b"\x91a\x9a!");
         let d = drawn(&t);
@@ -798,6 +843,7 @@ mod tests {
         let d = drawn(&t);
         assert_eq!(d[&(1, 3)].1, Half::Top);
         assert_eq!(d[&(1, 4)].1, Half::Bottom);
+
         // A row below a double height row shows nothing without the code.
         let mut t = page();
         write(&mut t, 0, 3, b"\x8dHi");
@@ -810,8 +856,10 @@ mod tests {
     fn flashing_text() {
         let mut t = page();
         write(&mut t, 0, 0, b"\x88X\x89Y");
+
         // Phase starts off: flashing text hidden.
         assert_eq!(drawn(&t)[&(1, 0)].0, b' ');
+
         t.ops.clear();
         t.flash();
         let d = drawn(&t);
@@ -824,16 +872,19 @@ mod tests {
         let mut t = page();
         write(&mut t, 0, 0, b"top");
         write(&mut t, 0, 1, b"next");
+
         t.scroll(0, -1);
         assert_eq!(t.ops.last(), Some(&Op::ScrollUp));
         assert_eq!(t.screen_char(0, 0), b'n');
         assert_eq!(t.screen_char(0, 19), b' ');
+
         t.set_window(1, 2, 2, 0);
         t.ops.clear();
         t.cls();
         assert_eq!(t.screen_char(0, 0), b'n');
         assert_eq!(t.screen_char(16, 0), b' ');
         assert_eq!(t.ops.len(), COLS * ROWS);
+
         t.scroll(1, 0);
         assert_eq!(t.screen_char(32, 0), b' ');
         assert_eq!(t.screen_char(48, 0), b't');
@@ -846,6 +897,7 @@ mod tests {
         t.draw_char(0, 25 * 19, b'x');
         assert!(t.ops.is_empty());
         assert_eq!(t.screen_char(-20, 0), 0);
+
         // As in C, -5 / 16 is 0.
         assert_eq!(t.screen_char(-5, 0), b' ');
     }

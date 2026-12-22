@@ -100,6 +100,7 @@ impl Bitmap {
     fn pixel2222(&self, x: usize, y: usize) -> u8 {
         let row = y * self.format.row_bytes(self.width);
         let byte = |i: usize| self.data.get(row + i).unwrap_or(0);
+
         match self.format {
             Format::Rgba8888 => {
                 let i = x * 4;
@@ -124,6 +125,7 @@ impl Bitmap {
     fn pixel(&self, x: usize, y: usize) -> Source {
         let row = y * self.format.row_bytes(self.width);
         let byte = |i: usize| self.data.get(row + i).unwrap_or(0);
+
         match self.format {
             Format::Rgba8888 => {
                 let i = x * 4;
@@ -186,6 +188,7 @@ impl<H: Hal> RustyVdp<H> {
         self.bitmaps.clear();
         self.bitmaps_reset();
         self.sync_hw_sprites();
+
         self.graphics.char_bitmaps = [ALL_BUFFERS; 256];
         self.graphics.current_bitmap = BITMAP_BASE_ID;
     }
@@ -198,6 +201,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             ALL_BUFFERS
         };
+
         self.graphics.char_bitmaps[usize::from(c)] = id;
     }
 
@@ -220,11 +224,13 @@ impl<H: Hal> RustyVdp<H> {
         let Some(height) = self.bitmap(id).map(|b| i32::from(b.height)) else {
             return false;
         };
+
         let paint = if self.text.graphics_cursor {
             self.graphics.fg_paint
         } else {
             PAINT_SET
         };
+
         let pen = self.pen(Rgb222::BLACK, paint, self.text.clip);
         self.hide_sprites();
         let y = y + self.text.font_size().1 - height;
@@ -244,13 +250,16 @@ impl<H: Hal> RustyVdp<H> {
             );
             return;
         };
+
         let hotspot = (
             u16::from(hot_x).min(bitmap.width.saturating_sub(1)),
             u16::from(hot_y).min(bitmap.height.saturating_sub(1)),
         );
+
         self.mouse
             .cursors
             .insert(id, MouseCursor { bitmap, hotspot });
+
         self.sync_hw_sprites();
     }
 
@@ -275,6 +284,7 @@ impl<H: Hal> RustyVdp<H> {
     ) {
         self.clear_bitmap(id);
         self.unmap_bitmap_from_chars(id);
+
         let format = Format::from_byte(format, self.text.gfg);
         let block = match self.buffers.get(id) {
             Some([block]) => block.clone(),
@@ -290,6 +300,7 @@ impl<H: Hal> RustyVdp<H> {
                 return;
             }
         };
+
         let expected = format.row_bytes(width) * usize::from(height);
         if block.len() != expected {
             graphics_log!(
@@ -299,13 +310,16 @@ impl<H: Hal> RustyVdp<H> {
             );
             return;
         }
+
         let bitmap = Bitmap {
             width,
             height,
             format,
             data: block,
         };
+
         self.bitmaps.insert(id, bitmap);
+
         graphics_log!(
             self,
             "vdu_sys_sprites: bitmap created for bufferId {id}, ({width}x{height})\n\r"
@@ -320,6 +334,7 @@ impl<H: Hal> RustyVdp<H> {
         if self.buffer_write(id, length) != 0 {
             return;
         }
+
         self.create_bitmap_from_buffer(id, 0, width, height);
     }
 
@@ -337,9 +352,11 @@ impl<H: Hal> RustyVdp<H> {
         let Some(block) = self.create_buffer_block(id, pixels * 4) else {
             return;
         };
+
         for i in 0..pixels {
             block.write_at(i * 4, &colour);
         }
+
         self.create_bitmap_from_buffer(id, 0, width, height);
     }
 
@@ -351,11 +368,14 @@ impl<H: Hal> RustyVdp<H> {
             graphics_log!(self, "bufferCreate: buffer {id} reserved or exists\n\r");
             return None;
         }
+
         let Some(block) = BlockData::try_writable(size) else {
             graphics_log!(self, "bufferCreate: failed to create buffer {id}\n\r");
             return None;
         };
+
         self.buffers.push(id, block.clone());
+
         Some(block)
     }
 
@@ -372,15 +392,19 @@ impl<H: Hal> RustyVdp<H> {
             graphics_log!(self, "vdu_sys_sprites: bitmap {id} - zero size\n\r");
             return;
         }
+
         let Some(block) = self.create_buffer_block(id, (w * h) as usize) else {
             return;
         };
+
         self.create_bitmap_from_buffer(id, 1, w as u16, h as u16);
+
         let clip = self.text.clip;
         let (x2, y2) = ((r.x1 + w - 1).min(clip.x2), (r.y1 + h - 1).min(clip.y2));
         if x2 < r.x1 {
             return;
         }
+
         let mut row = vec![0u8; (x2 - r.x1 + 1) as usize];
         for y in r.y1..=y2 {
             self.hal.video_read_span(r.x1 as u16, y as u16, &mut row);
@@ -399,6 +423,7 @@ impl<H: Hal> RustyVdp<H> {
             graphics_log!(self, "drawBitmap: bitmap {id} not found\n\r");
             return;
         };
+
         self.draw_bitmap_data(&bitmap, x, y, paint);
     }
 
@@ -415,8 +440,10 @@ impl<H: Hal> RustyVdp<H> {
         let Some(vis) = area.intersect(&pen.clip) else {
             return;
         };
+
         let colours = self.palette.colours();
         let native = bitmap.format == Format::Native;
+
         // A native pixel at an odd x in 16 colours can change the pixel on
         // its left, which may be outside the bitmap or the clip.
         let start = if native && colours == 16 {
@@ -426,6 +453,7 @@ impl<H: Hal> RustyVdp<H> {
         };
         let skip = (vis.x1 - start) as usize;
         let mut row = vec![0u8; (vis.x2 - start + 1) as usize];
+
         // Plain plotting of colour bitmaps: each opaque pixel becomes the
         // pixel value for its colour (Pen::apply in PAINT_SET), looked up
         // by its colour bits, BBGGRR in both formats.
@@ -434,8 +462,10 @@ impl<H: Hal> RustyVdp<H> {
             && matches!(bitmap.format, Format::Rgba2222 | Format::Rgba8888))
         .then(|| core::array::from_fn(|v| self.palette.pixel(from_bbggrr(v as u8))));
         let row_bytes = bitmap.format.row_bytes(bitmap.width);
+
         for dy in vis.y1..=vis.y2 {
             let (sx, sy) = ((vis.x1 - x) as usize, (dy - y) as usize);
+
             if let Some(lut) = &colour_lut {
                 self.bitmap_row_set(
                     bitmap,
@@ -449,6 +479,7 @@ impl<H: Hal> RustyVdp<H> {
                 self.hal.video_write_span(start as u16, dy as u16, &row);
                 continue;
             }
+
             self.hal.video_read_span(start as u16, dy as u16, &mut row);
             for i in 0..row.len() - skip {
                 let screen_x = vis.x1 + i as i32;
@@ -474,6 +505,7 @@ impl<H: Hal> RustyVdp<H> {
                     }
                 }
             }
+
             self.hal.video_write_span(start as u16, dy as u16, &row);
         }
     }
@@ -496,12 +528,14 @@ impl<H: Hal> RustyVdp<H> {
     ) {
         let data = &bitmap.data;
         let byte = |i: usize| data.get(i).unwrap_or(0);
+
         match bitmap.format {
             Format::Rgba2222 => {
                 let base = offset + sx;
                 if (0..row.len()).any(|i| byte(base + i) & 0xc0 == 0) {
                     self.hal.video_read_span(x, y, row);
                 }
+
                 for (i, p) in row.iter_mut().enumerate() {
                     let v = byte(base + i);
                     if v & 0xc0 != 0 {
@@ -514,6 +548,7 @@ impl<H: Hal> RustyVdp<H> {
                 if (0..row.len()).any(|i| byte(base + 4 * i + 3) == 0) {
                     self.hal.video_read_span(x, y, row);
                 }
+
                 for (i, p) in row.iter_mut().enumerate() {
                     let o = base + 4 * i;
                     if byte(o + 3) != 0 {
@@ -532,6 +567,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             self.palette.pixel(c)
         };
+
         Pen { pixel, ..paint.pen }.apply(p)
     }
 
@@ -552,21 +588,26 @@ impl<H: Hal> RustyVdp<H> {
         let Some(bitmap) = self.bitmap(id).cloned() else {
             return;
         };
+
         let (w, h) = (f32::from(bitmap.width), f32::from(bitmap.height));
+
         let (mut x1, mut y1, mut x2, mut y2) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
         for (cx, cy) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
             let (tx, ty) = matrix::transform_point(fwd, cx, cy);
             let (tx, ty) = (tx as i32, ty as i32);
             (x1, y1, x2, y2) = (x1.min(tx), y1.min(ty), x2.max(tx), y2.max(ty));
         }
+
         let clip = paint.pen.clip;
         let x1 = x1.saturating_add(x).max(clip.x1);
         let y1 = y1.saturating_add(y).max(clip.y1);
         let x2 = x2.saturating_add(x).min(clip.x2);
         let y2 = y2.saturating_add(y).min(clip.y2);
+
         if x2 <= x1 || y2 <= y1 || bitmap.format == Format::Native {
             return;
         }
+
         let mut row = vec![0u8; (x2 - x1) as usize];
         for sy in y1..y2 {
             self.hal.video_read_span(x1 as u16, sy as u16, &mut row);
@@ -575,10 +616,12 @@ impl<H: Hal> RustyVdp<H> {
                 if !(0.0..w).contains(&bx) || !(0.0..h).contains(&by) {
                     continue;
                 }
+
                 if let Source::Colour(c) = bitmap.pixel(bx as usize, by as usize) {
                     *p = self.paint_colour(c, paint, *p);
                 }
             }
+
             self.hal.video_write_span(x1 as u16, sy as u16, &row);
         }
     }
@@ -594,15 +637,18 @@ impl<H: Hal> RustyVdp<H> {
             if blocks[0].len() < SIZE {
                 return None;
             }
+
             let m = matrix::from_bytes(&blocks[0].to_vec()[..SIZE]);
             let inv = matrix::inverse(&m, 3);
             self.buffers
                 .push(id, BlockData::new(matrix::to_bytes(&inv)));
         }
+
         let blocks = self.buffers.get(id)?;
         if blocks.len() < 2 || blocks[0].len() < SIZE || blocks[1].len() < SIZE {
             return None;
         }
+
         let m = |b: &Block| matrix::from_bytes(&b.to_vec()[..SIZE]);
         Some((m(&blocks[0]), m(&blocks[1])))
     }
@@ -614,15 +660,18 @@ impl<H: Hal> RustyVdp<H> {
     fn draw_current_bitmap(&mut self, x: i32, y: i32, paint: BitmapPaint) {
         let id = self.graphics.current_bitmap;
         self.hide_sprites();
+
         let t = self.graphics.bitmap_transform;
         if t != ALL_BUFFERS && self.buffers.contains(t) {
             if let Some((fwd, inv)) = self.transform_buffer(t) {
                 self.draw_bitmap_transformed(id, (x, y), paint, &fwd, &inv);
                 return;
             }
+
             graphics_log!(self, "drawBitmap: transform buffer {t} is invalid\n\r");
             self.graphics.bitmap_transform = ALL_BUFFERS;
         }
+
         self.draw_bitmap(id, x, y, paint);
     }
 
@@ -640,13 +689,16 @@ impl<H: Hal> RustyVdp<H> {
     ) {
         let resize = options & 1 != 0;
         let translate = options & 4 != 0;
+
         let Some(bitmap) = self.bitmap(source).cloned() else {
             graphics_log!(self, "bufferTransformBitmap: bitmap {source} not found\n\r");
             return;
         };
+
         if !self.buffers.contains(transform) {
             return;
         }
+
         let Some((fwd, inv)) = self.transform_buffer(transform) else {
             graphics_log!(
                 self,
@@ -654,11 +706,13 @@ impl<H: Hal> RustyVdp<H> {
             );
             return;
         };
+
         let (sw, sh) = (f32::from(bitmap.width), f32::from(bitmap.height));
         let (mut width, mut height) = match size {
             Some((w, h)) => (i32::from(w), i32::from(h)),
             None => (i32::from(bitmap.width), i32::from(bitmap.height)),
         };
+
         let (mut dx, mut dy) = (0, 0);
         if resize || translate {
             let (mut x1, mut y1, mut x2, mut y2) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
@@ -667,6 +721,7 @@ impl<H: Hal> RustyVdp<H> {
                 let (tx, ty) = (tx as i32, ty as i32);
                 (x1, y1, x2, y2) = (x1.min(tx), y1.min(ty), x2.max(tx), y2.max(ty));
             }
+
             if resize && size.is_none() {
                 width = x2
                     .saturating_sub(if translate { x1 } else { 0 })
@@ -675,10 +730,12 @@ impl<H: Hal> RustyVdp<H> {
                     .saturating_sub(if translate { y1 } else { 0 })
                     .saturating_add(1);
             }
+
             if translate {
                 (dx, dy) = (x1, y1);
             }
         }
+
         let (Ok(w), Ok(h)) = (u16::try_from(width), u16::try_from(height)) else {
             graphics_log!(
                 self,
@@ -686,6 +743,7 @@ impl<H: Hal> RustyVdp<H> {
             );
             return;
         };
+
         let Some(block) = BlockData::try_writable(usize::from(w) * usize::from(h)) else {
             graphics_log!(
                 self,
@@ -693,12 +751,14 @@ impl<H: Hal> RustyVdp<H> {
             );
             return;
         };
+
         let mut data = Vec::with_capacity(usize::from(w) * usize::from(h));
         for y in 0..height {
             for x in 0..width {
                 let (bx, by) =
                     matrix::transform_point(&inv, x as f32 + dx as f32, y as f32 + dy as f32);
                 let inside = (0.0..sw).contains(&bx) && (0.0..sh).contains(&by);
+
                 data.push(if inside {
                     bitmap.pixel2222(bx as usize, by as usize)
                 } else {
@@ -706,7 +766,9 @@ impl<H: Hal> RustyVdp<H> {
                 });
             }
         }
+
         block.write_at(0, &data);
+
         self.buffer_clear(id);
         self.buffers.push(id, block);
         self.create_bitmap_from_buffer(id, 1, w, h);
@@ -723,16 +785,19 @@ impl<H: Hal> RustyVdp<H> {
             graphics_log!(self, "drawBitmap: bitmap {id} not found\n\r");
             return;
         };
+
         let (x, y) = (i32::from(self.graphics.p1.0), i32::from(self.graphics.p1.1));
         let y = if self.graphics.logical_coords {
             y + 1 - height
         } else {
             y
         };
+
         let paint = BitmapPaint {
             pen: self.plot_pen(mode),
             solid: mode & 3 == 3,
         };
+
         self.draw_current_bitmap(x, y, paint);
     }
 
@@ -763,6 +828,7 @@ mod tests {
         // 0bAABBGGRR: red is the low bits.
         assert_eq!(from_bbggrr(0b11_00_00_11), Rgb222::from_levels(3, 0, 0));
         assert_eq!(from_bbggrr(0b00_11_01_00), Rgb222::from_levels(0, 1, 3));
+
         let c = Rgb222::from_levels(1, 2, 3);
         assert_eq!(from_bbggrr(to_rgba2222(c)), c);
         assert_eq!(to_rgba2222(c) & 0xc0, 0xc0);
@@ -776,12 +842,15 @@ mod tests {
             format,
             data: BlockData::new(data),
         };
+
         let b = bitmap(Format::Rgba8888, vec![255, 0, 0, 255, 0, 255, 0, 0]);
         assert_eq!(b.pixel(0, 0), Source::Colour(Rgb222::from_levels(3, 0, 0)));
         assert_eq!(b.pixel(1, 0), Source::Transparent);
+
         let b = bitmap(Format::Mask(Rgb222::WHITE), vec![0b0100_0000]);
         assert_eq!(b.pixel(0, 0), Source::Transparent);
         assert_eq!(b.pixel(1, 0), Source::Colour(Rgb222::WHITE));
+
         let b = bitmap(Format::Native, vec![7, 0]);
         assert_eq!(b.pixel(0, 0), Source::Raw(7));
     }

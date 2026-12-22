@@ -55,6 +55,7 @@ impl Channel {
     pub(crate) fn new(rate: u32) -> Self {
         let mut waveform = Waveform::periodic(Shape::Square { duty: 127 });
         waveform.set_rate(rate);
+
         Self {
             volume: 64,
             frequency: 750,
@@ -79,9 +80,11 @@ impl Channel {
         if self.waveform_type == WAVE_SAMPLE && self.volume == 0 && self.state != State::Idle {
             self.go_idle();
         }
+
         if !matches!(self.state, State::Idle | State::Release) {
             return 0;
         }
+
         self.volume = volume;
         self.frequency = frequency;
         self.duration = if duration == 65535 {
@@ -89,15 +92,18 @@ impl Channel {
         } else {
             i32::from(duration)
         };
+
         if self.duration == 0 && self.waveform_type == WAVE_SAMPLE {
             self.duration = self.waveform.sample_duration_ms(frequency);
             if let Some(env) = &self.volume_envelope {
                 self.duration = self.duration.wrapping_sub(env.release_ms() as i32);
             }
+
             if self.duration < 0 {
                 self.duration = 1;
             }
         }
+
         self.state = State::Pending;
         1
     }
@@ -111,18 +117,22 @@ impl Channel {
                 status |= STATUS_INDEFINITE;
             }
         }
+
         if matches!(
             self.state,
             State::Pending | State::Playing | State::PlayLoop
         ) {
             status |= STATUS_PLAYING;
         }
+
         if self.volume_envelope.is_some() {
             status |= STATUS_HAS_VOLUME_ENVELOPE;
         }
+
         if self.frequency_envelope.is_some() {
             status |= STATUS_HAS_FREQUENCY_ENVELOPE;
         }
+
         status
     }
 
@@ -141,6 +151,7 @@ impl Channel {
         if volume == 255 {
             return self.volume;
         }
+
         let volume = volume.min(127);
         match self.state {
             State::Idle => {
@@ -176,6 +187,7 @@ impl Channel {
                 }
             }
         }
+
         self.volume
     }
 
@@ -184,6 +196,7 @@ impl Channel {
         if self.state != State::Pending {
             self.waveform.set_frequency(frequency);
         }
+
         1
     }
 
@@ -196,6 +209,7 @@ impl Channel {
             State::Playing => self.go_idle(),
             _ => {}
         }
+
         1
     }
 
@@ -228,6 +242,7 @@ impl Channel {
                 } else {
                     self.frequency & 0xFF00 | value & 0x00FF
                 };
+
                 self.set_frequency(value)
             }
             _ => 0,
@@ -239,9 +254,11 @@ impl Channel {
         if self.waveform_type != WAVE_SAMPLE {
             return 0;
         }
+
         if let Some(player) = self.waveform.sample_player() {
             player.seek(position);
         }
+
         1
     }
 
@@ -278,6 +295,7 @@ impl Channel {
         if self.volume_envelope.is_some() {
             self.waveform.set_volume(self.envelope_volume(elapsed));
         }
+
         if self.frequency_envelope.is_some() {
             self.waveform
                 .set_frequency(self.envelope_frequency(elapsed));
@@ -287,6 +305,7 @@ impl Channel {
     /// Advance the note to `now` (ms): called once every ms.
     pub(crate) fn tick(&mut self, now: u64) {
         let elapsed = now.wrapping_sub(self.start) as u32;
+
         match self.state {
             State::Idle => {}
             State::Pending => {
@@ -311,10 +330,12 @@ impl Channel {
                 if self.is_releasing(elapsed) {
                     self.state = State::Release;
                 }
+
                 self.apply_envelopes(elapsed);
             }
             State::Release => {
                 self.apply_envelopes(elapsed);
+
                 if self.is_finished(elapsed) {
                     self.go_idle();
                 }

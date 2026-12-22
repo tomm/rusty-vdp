@@ -48,6 +48,7 @@ impl<H: Hal> RustyVdp<H> {
         if self.console_mode {
             self.hal.dbg_serial_write(&[c]);
         }
+
         if self.printer_on {
             match c {
                 0x03 => self.printer_on = false,
@@ -59,6 +60,7 @@ impl<H: Hal> RustyVdp<H> {
                 _ => {}
             }
         }
+
         if !self.commands_enabled {
             // VDU 21 is in force: only VDU 1 and VDU 6 do anything.
             match c {
@@ -68,6 +70,7 @@ impl<H: Hal> RustyVdp<H> {
             }
             return;
         }
+
         match c {
             0x01 => self.vdu_printer_char(),
             0x02 => self.printer_on = true,
@@ -77,11 +80,13 @@ impl<H: Hal> RustyVdp<H> {
                     self.text.graphics_cursor,
                     self.text.graphics_viewport_active,
                 ) = (false, false);
+
                 // agon-vdp's setCharacterOverwrite.
                 self.fabgl_canvas.glyph = crate::terminal::GlyphOptions {
                     fill_background: true,
                     ..Default::default()
                 };
+
                 self.send_mode_information();
             }
             0x05 => {
@@ -89,6 +94,7 @@ impl<H: Hal> RustyVdp<H> {
                     self.text.graphics_cursor,
                     self.text.graphics_viewport_active,
                 ) = (true, true);
+
                 self.fabgl_canvas.glyph = crate::terminal::GlyphOptions::default();
                 self.send_mode_information();
             }
@@ -142,6 +148,7 @@ impl<H: Hal> RustyVdp<H> {
                 {
                     self.set_graphics_viewport(l as i16, b as i16, r as i16, t as i16);
                 }
+
                 self.send_mode_information();
             }
             0x19 => {
@@ -159,6 +166,7 @@ impl<H: Hal> RustyVdp<H> {
                 {
                     page.set_window(0, 24, 39, 0);
                 }
+
                 self.reset_viewports();
                 self.send_mode_information();
             }
@@ -186,6 +194,7 @@ impl<H: Hal> RustyVdp<H> {
                             page.set_window(l, b, r, t);
                         }
                     }
+
                     let screen = self.screen_rect();
                     if self.text.set_viewport_chars(screen, l, b, r, t) {
                         graphics_log!(self, "vdu_textViewport: OK {},{},{},{}\n\r", l, t, r, b);
@@ -244,13 +253,16 @@ impl<H: Hal> RustyVdp<H> {
         if self.printer_on && !self.console_mode {
             self.hal.dbg_serial_write(&[c]);
         }
+
         let mut limit = self.with_active_cursor(|v| {
             let columns = i32::from(v.text.viewport_chars().0);
             let remaining = columns - 1 - i32::from(v.text.cursor_chars().0);
             if remaining >= 0 { remaining } else { columns }
         });
+
         limit = if use_peek { limit.min(15) } else { 0 };
         self.with_active_cursor(|v| v.plot_char(c));
+
         while limit > 0 {
             let next = match self.peek_byte_t(Duration::ZERO) {
                 Some(27) => {
@@ -269,10 +281,12 @@ impl<H: Hal> RustyVdp<H> {
                 }
                 _ => break,
             };
+
             limit -= 1;
             if self.printer_on || self.console_mode {
                 self.hal.dbg_serial_write(&[next]);
             }
+
             self.with_active_cursor(|v| v.plot_char(next));
         }
     }
@@ -289,6 +303,7 @@ impl<H: Hal> RustyVdp<H> {
                 None => return,
             }
         }
+
         let [l, p, r, g, b] = args;
         let colour = match p {
             0..64 => Rgb222::new(p),
@@ -298,13 +313,17 @@ impl<H: Hal> RustyVdp<H> {
                 return;
             }
         };
+
         graphics_log!(self, "vdu_palette: {},{},{},{},{}\n\r", l, p, r, g, b);
+
         let l = self.palette.set(l, colour);
         if self.palette.is_paletted() {
             self.update_hardware_palette();
         }
+
         self.update_colours(l, colour);
         self.set_last_colour(colour, l, 32768, 32768);
+
         self.call_callbacks(CALLBACK_PALETTE);
     }
 
@@ -318,15 +337,18 @@ impl<H: Hal> RustyVdp<H> {
                 self.update_hardware_palette();
             }
         }
+
         let colours = self.palette.colours();
         let t = &mut self.text;
         (t.fg_index, t.bg_index) = (15 % colours, 0);
         (t.gfg_index, t.gbg_index) = (15 % colours, 0);
         (t.gfg, t.gbg) = (Rgb222::WHITE, Rgb222::BLACK);
+
         for i in (0..colours).rev() {
             let c = self.palette.entry(i);
             self.update_colours(i, c);
         }
+
         // The last colour: none.
         for (id, v) in [
             (VDPVAR_LAST_COLOUR_RED, 0),
@@ -339,6 +361,7 @@ impl<H: Hal> RustyVdp<H> {
         ] {
             self.set_vdp_variable(id, v);
         }
+
         self.call_callbacks(CALLBACK_PALETTE);
     }
 
@@ -353,13 +376,16 @@ impl<H: Hal> RustyVdp<H> {
         if x >= s.width() - fw || y >= s.height() - fh {
             return 0;
         }
+
         if let Some(t) = self.teletext() {
             // The byte written there, control codes included.
             return t.screen_char(x, y);
         }
+
         let bg = self.text.bg;
         let row_bytes = (fw as usize).div_ceil(8);
         let mut cell = vec![0u8; row_bytes * fh as usize];
+
         for dy in 0..fh {
             for dx in 0..fw {
                 // Off screen (negative coordinates) reads as pixel value 0.
@@ -370,6 +396,7 @@ impl<H: Hal> RustyVdp<H> {
                 }
             }
         }
+
         (32..=255 + 31)
             .map(|i| (i & 0xff) as u8)
             .find(|&c| match self.text.font() {
@@ -394,6 +421,7 @@ impl<H: Hal> RustyVdp<H> {
             Some(p) => self.palette.pixel_colour(p),
             None => Rgb222::BLACK,
         };
+
         let index = self.palette.index_of(colour);
         self.set_last_colour(colour, index, x, y);
         self.call_callbacks(CALLBACK_READPIXEL);
@@ -422,6 +450,7 @@ impl<H: Hal> RustyVdp<H> {
             v(self, VDPVAR_LAST_COLOUR_BLUE),
             v(self, VDPVAR_LAST_COLOUR_LOGICAL),
         ];
+
         self.send_packet(PACKET_SCRPIXEL, &packet);
     }
 
@@ -439,6 +468,7 @@ impl<H: Hal> RustyVdp<H> {
             }
             _ => return,
         };
+
         self.set_last_colour(rgb, index, 32768, 32768);
         self.send_last_colour();
     }
@@ -450,10 +480,12 @@ impl<H: Hal> RustyVdp<H> {
         debug_log!(self, "vdu_mode: {}\n\r", mode);
         self.cls();
         self.buffers.remove_callback(ALL_BUFFERS, CALLBACK_VSYNC);
+
         let result = match VideoMode::by_number(mode, self.legacy_modes) {
             Some(m) => self.set_mode(m),
             None => Err(VideoError::Unsupported),
         };
+
         if let Err(e) = result {
             debug_log!(
                 self,
@@ -461,6 +493,7 @@ impl<H: Hal> RustyVdp<H> {
                 e,
                 mode
             );
+
             let current = self.mode;
             if let Err(e) = self.set_mode(current) {
                 debug_log!(
@@ -474,6 +507,7 @@ impl<H: Hal> RustyVdp<H> {
                 }
             }
         }
+
         self.mouse_mode_changed();
         self.call_callbacks(CALLBACK_MODE_CHANGE);
         self.send_mode_information();
@@ -490,11 +524,13 @@ impl<H: Hal> RustyVdp<H> {
             old.paged_mode_context,
             old.cursor_ctrl_pause_frames,
         );
+
         self.text = TextContext::new(i.width, i.height, i.colours);
         self.text.system_font = self.system_font();
         self.text.behaviour = behaviour;
         self.text.paged_mode_context = page_context;
         self.text.cursor_ctrl_pause_frames = pause_frames;
+
         self.graphics.reset(i.width, i.height);
         self.cursor_flash.drawn = None;
     }
@@ -504,6 +540,7 @@ impl<H: Hal> RustyVdp<H> {
         let Some(mode) = self.read_byte_t() else {
             return;
         };
+
         match mode {
             VDU_SYS_VIDEO => self.vdu_sys_video(),
             0x01 => {
@@ -523,6 +560,7 @@ impl<H: Hal> RustyVdp<H> {
                     let Some(v) = self.read_byte_t() else { return };
                     *b = v;
                 }
+
                 self.graphics.line.set_pattern(pattern);
             }
             0x07 => {
@@ -563,6 +601,7 @@ impl<H: Hal> RustyVdp<H> {
                     let Some(b) = self.read_byte_t() else { return };
                     *row = b;
                 }
+
                 self.font[usize::from(c)] = glyph;
             }
         }
@@ -575,6 +614,7 @@ impl<H: Hal> RustyVdp<H> {
         let Some(cmd) = self.read_byte_t() else {
             return;
         };
+
         match cmd {
             // Select bitmap n (buffer &FA00 + n).
             0 => {
@@ -588,6 +628,7 @@ impl<H: Hal> RustyVdp<H> {
                 let (Some(w), Some(h)) = (self.read_word_t(), self.read_word_t()) else {
                     return;
                 };
+
                 if h == 0 {
                     if w <= 255 {
                         self.create_bitmap_from_screen(w + BITMAP_BASE_ID);
@@ -596,6 +637,7 @@ impl<H: Hal> RustyVdp<H> {
                     }
                     return;
                 }
+
                 let id = self.graphics.current_bitmap;
                 self.receive_bitmap(id, w, h);
             }
@@ -604,11 +646,13 @@ impl<H: Hal> RustyVdp<H> {
                 let (Some(w), Some(h)) = (self.read_word_t(), self.read_word_t()) else {
                     return;
                 };
+
                 let mut colour = [0u8; 4];
                 for c in &mut colour {
                     let Some(b) = self.read_byte_t() else { return };
                     *c = b;
                 }
+
                 let id = self.graphics.current_bitmap;
                 self.create_solid_bitmap(id, w, h, colour);
             }
@@ -629,6 +673,7 @@ impl<H: Hal> RustyVdp<H> {
                 let (Some(w), Some(h)) = (self.read_word_t(), self.read_word_t()) else {
                     return;
                 };
+
                 if h == 0 {
                     self.create_bitmap_from_screen(w);
                 } else if let Some(format) = self.read_byte_t() {
@@ -668,17 +713,20 @@ impl<H: Hal> RustyVdp<H> {
             3 => t.viewport,
             _ => return,
         };
+
         self.scroll_region_dir(region, direction, movement.into());
     }
 
     /// `VDU 23, 0, command, ...`: VDP control.
     fn vdu_sys_video(&mut self) {
         let cmd = self.read_byte_t();
+
         // VDP control commands are not echoed.
         self.clear_echo();
         let Some(cmd) = cmd else {
             return;
         };
+
         match cmd {
             VDP_CURSOR_VSTART => {
                 if let Some(b) = self.read_byte_t() {
@@ -704,6 +752,7 @@ impl<H: Hal> RustyVdp<H> {
             VDP_SCRCHAR | VDP_SCRPIXEL | VDP_SCRCHAR_GRAPHICS => {
                 let Some(x) = self.read_word_t() else { return };
                 let Some(y) = self.read_word_t() else { return };
+
                 match cmd {
                     VDP_SCRCHAR => {
                         // agon-vdp takes the text position as bytes.
@@ -732,6 +781,7 @@ impl<H: Hal> RustyVdp<H> {
                 {
                     self.set_keyboard_repeat_and_leds(delay, rate, leds);
                     let (delay, rate) = self.kb_repeat;
+
                     debug_log!(
                         self,
                         "vdu_sys_video: keystate: delay={}, rate={}, led={}\n\r",
@@ -739,6 +789,7 @@ impl<H: Hal> RustyVdp<H> {
                         rate,
                         leds
                     );
+
                     self.send_keyboard_state();
                 }
             }
@@ -764,6 +815,7 @@ impl<H: Hal> RustyVdp<H> {
                         let Some(b) = self.read_byte_t() else { return };
                         *row = b;
                     }
+
                     self.font[usize::from(c)] = glyph;
                 }
             }
@@ -796,6 +848,7 @@ impl<H: Hal> RustyVdp<H> {
                 if let Some(key) = self.read_byte_t() {
                     let down = self.keyboard.is_down(key.into());
                     let item = self.keyboard.inject(key.into(), down);
+
                     self.key_item(item);
                 }
             }
@@ -888,6 +941,7 @@ impl<H: Hal> RustyVdp<H> {
                 self.key_item(item);
             }
         }
+
         if self.keyboard.leds() != leds {
             self.update_keyboard_state();
         }
@@ -901,11 +955,14 @@ impl<H: Hal> RustyVdp<H> {
         if item.down {
             self.last_keycode = agon_keycode(&item);
         }
+
         self.set_key_event_variables(self.last_keycode, &item);
         self.call_callbacks(CALLBACK_KEYBOARD);
+
         let var = |v: &Self, id| v.vdp_variable(id).unwrap_or(0);
         let down = var(self, VDPVAR_KEYEVENT_DOWN) != 0;
         let ascii = (var(self, VDPVAR_KEYEVENT_KEYCODE) >> 8) as u8;
+
         if self.control_keys && down {
             match ascii {
                 // Printer on/off, VDU enable, bell, CLS, paged mode on/off.
@@ -918,6 +975,7 @@ impl<H: Hal> RustyVdp<H> {
                 _ => {}
             }
         }
+
         // Escape ends a paged mode pause.
         if down
             && ascii == 27
@@ -925,12 +983,14 @@ impl<H: Hal> RustyVdp<H> {
         {
             self.resume_output();
         }
+
         self.process_event_queue();
     }
 
     /// `VDU 23, 0, &81, region`: select the keyboard layout.
     pub(crate) fn set_keyboard_layout(&mut self, region: u8) {
         self.keyboard.layout = LayoutDef::from_region(region);
+
         // Regions it does not know are UK, region 0.
         self.kb_region = if core::ptr::eq(self.keyboard.layout, LayoutDef::from_region(0)) {
             0
@@ -945,12 +1005,15 @@ impl<H: Hal> RustyVdp<H> {
         if (250..=1000).contains(&delay) {
             self.kb_repeat.0 = delay / 250 * 250;
         }
+
         if (33..=500).contains(&rate) {
             self.kb_repeat.1 = rate;
         }
+
         if leds != 255 {
             self.keyboard.set_leds(Leds::from_agon_bits(leds));
         }
+
         self.update_keyboard_state();
     }
 
@@ -969,6 +1032,7 @@ impl<H: Hal> RustyVdp<H> {
             rate_ms: self.kb_repeat.1,
             leds: self.keyboard.leds(),
         };
+
         self.hal.keyboard_set_state(&state);
     }
 }

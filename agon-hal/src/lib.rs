@@ -113,6 +113,7 @@ impl Hal for AgonHAL {
             .flow_control_rts_threshold(VDP_SERIAL_RTS_THRESHOLD)
             .rx_fifo_size(VDP_SERIAL_RX_BUFFER);
         vdp_config.event_config.receive_timeout = Some(VDP_SERIAL_RX_TIMEOUT);
+
         let vdp_serial = UartDriver::new(
             peripherals.uart2,
             pins.gpio2,
@@ -185,6 +186,7 @@ impl Hal for AgonHAL {
             if let Ok(1) = self.dbg_serial.read(&mut b, ticks) {
                 return Some(b[0]);
             }
+
             if Instant::now() >= deadline {
                 return None;
             }
@@ -213,16 +215,21 @@ impl Hal for AgonHAL {
             }
             return Some(Input::Serial(b));
         }
+
         let deadline = Instant::now() + timeout;
+
         loop {
             let ev = self.keyboard.next_event();
             self.log_problems();
+
             if let Some(ev) = ev {
                 return Some(Input::Key(ev));
             }
+
             if let Some(report) = self.next_mouse_report() {
                 return Some(Input::Mouse(report));
             }
+
             let left = deadline.saturating_duration_since(Instant::now());
             if let Some(b) = self.vdp_serial_read(left.min(KEYBOARD_POLL)) {
                 if cfg!(feature = "trace-vdpserial") {
@@ -230,6 +237,7 @@ impl Hal for AgonHAL {
                 }
                 return Some(Input::Serial(b));
             }
+
             if left.is_zero() {
                 return None;
             }
@@ -243,13 +251,16 @@ impl Hal for AgonHAL {
             if let Some(ev) = self.keyboard.next_event() {
                 return Some(Input::Key(ev));
             }
+
             if let Some(report) = self.next_mouse_report() {
                 return Some(Input::Mouse(report));
             }
+
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return None;
             }
+
             std::thread::sleep(left.min(KEYBOARD_POLL));
         }
     }
@@ -258,6 +269,7 @@ impl Hal for AgonHAL {
         if self.zdi.claimed() {
             return false;
         }
+
         let ok = self.mouse.command(command);
         self.log_problems();
         ok
@@ -277,6 +289,7 @@ impl Hal for AgonHAL {
         let held = (self.vdp_rx_len - self.vdp_rx_pos).min(buf.len());
         buf[..held].copy_from_slice(&self.vdp_rx[self.vdp_rx_pos..self.vdp_rx_pos + held]);
         self.vdp_rx_pos += held;
+
         let rest = &mut buf[held..];
         let available = self
             .vdp_serial
@@ -288,6 +301,7 @@ impl Hal for AgonHAL {
         } else {
             0
         };
+
         if cfg!(feature = "trace-vdpserial") {
             let hex: String = buf[..held + n]
                 .iter()
@@ -295,6 +309,7 @@ impl Hal for AgonHAL {
                 .collect();
             write_all(&self.dbg_serial, hex.as_bytes());
         }
+
         held + n
     }
 
@@ -303,6 +318,7 @@ impl Hal for AgonHAL {
             let hex: String = data.iter().map(|b| format!(">{b:02x} ")).collect();
             write_all(&self.dbg_serial, hex.as_bytes());
         }
+
         write_all(&self.vdp_serial, data);
     }
 
@@ -314,6 +330,7 @@ impl Hal for AgonHAL {
         } else {
             FlowControl::RTS
         };
+
         // SAFETY: the port is ours, its driver installed in `new`; this
         // only rewrites its flow control register bits.
         let err = unsafe {
@@ -323,6 +340,7 @@ impl Hal for AgonHAL {
                 VDP_SERIAL_RTS_THRESHOLD,
             )
         };
+
         if err != esp_idf_svc::sys::ESP_OK {
             write_all(
                 &self.dbg_serial,
@@ -466,6 +484,7 @@ impl AgonHAL {
             } else {
                 (1, TickType::from(timeout).ticks())
             };
+
             let n = self
                 .vdp_serial
                 .read(&mut self.vdp_rx[..want], ticks)
@@ -473,9 +492,11 @@ impl AgonHAL {
             if n == 0 {
                 return None;
             }
+
             self.vdp_rx_pos = 0;
             self.vdp_rx_len = n;
         }
+
         let b = self.vdp_rx[self.vdp_rx_pos];
         self.vdp_rx_pos += 1;
         Some(b)
@@ -499,19 +520,23 @@ impl AgonHAL {
         let dbg_serial = &self.dbg_serial;
         self.keyboard
             .check_plugged_in(|msg| write_all(dbg_serial, msg.as_bytes()));
+
         let lost = self.keyboard.take_overruns();
         if lost > 0 {
             let msg = format!("PS/2 keyboard: {lost} bytes lost, VDP too busy to read them\r\n");
             write_all(&self.dbg_serial, msg.as_bytes());
         }
+
         let dropped = self.mouse.take_dropped();
         if dropped > 0 {
             let msg = format!("PS/2 mouse: {dropped} reports lost, VDP too busy to read them\r\n");
             write_all(&self.dbg_serial, msg.as_bytes());
         }
+
         while let Some(line) = self.mouse.next_log() {
             write_all(&self.dbg_serial, line.as_bytes());
         }
+
         let (underruns, stalls) = self.audio.take_problems();
         if underruns > 0 || stalls > 0 {
             let msg =

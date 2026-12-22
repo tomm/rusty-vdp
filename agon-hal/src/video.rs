@@ -167,14 +167,17 @@ impl Frame {
         let rows_per_chunk = (CHUNK_BYTES / stride).clamp(1, height);
         let mut chunks = Vec::new();
         let mut rows = Vec::with_capacity(height);
+
         while rows.len() < height {
             let n = rows_per_chunk.min(height - rows.len());
             let mut chunk = CapsBuffer::<u8>::internal(n * stride)?;
             let base = chunk.as_mut_ptr();
+
             // SAFETY: each row is within the chunk.
             rows.extend((0..n).map(|i| unsafe { base.add(i * stride) }));
             chunks.push(chunk);
         }
+
         Some(Frame {
             stride,
             rows: InternalBox::from_fn(height, |y| AtomicPtr::new(rows[y]))?,
@@ -234,10 +237,12 @@ impl Bands {
     #[unsafe(link_section = ".iram1.video_table_for")]
     fn table_for(&self, y: usize) -> &[u32; 512] {
         let y = y as u16;
+
         let mut i = 0;
         while i < self.bands.len() - 1 && y >= self.bands[i].0 {
             i += 1;
         }
+
         &self.tables[self.bands[i].1]
     }
 }
@@ -321,19 +326,23 @@ impl Shared {
     unsafe fn render_rows(&self, rows: core::ops::Range<usize>) {
         // SAFETY: freed only once in_isr is clear after being swapped out.
         let bands = unsafe { self.bands.load(Ordering::SeqCst).as_ref() };
+
         // While flash is written, no sprites: they may be in PSRAM.
         let sprites = if self.flash_busy.load(Ordering::SeqCst) {
             None
         } else {
             unsafe { self.sprites.load(Ordering::SeqCst).as_ref() }
         };
+
         for y in rows {
             // SAFETY: see above; tables are plain words.
             let table = match bands {
                 Some(b) => b.table_for(y),
                 None => unsafe { &*self.table.get() },
             };
+
             unsafe { self.render_row(y, table) };
+
             if let Some(sprites) = sprites {
                 // SAFETY: as render_row.
                 unsafe { self.draw_sprites(y, sprites) };
@@ -351,10 +360,12 @@ impl Shared {
         let line = unsafe {
             slice::from_raw_parts_mut(self.lines[y % LINE_BUFFERS].cast::<u8>(), self.width)
         };
+
         for s in sprites {
             let Some((x, first, n)) = s.span(y as u16, self.width as u16) else {
                 continue;
             };
+
             for i in 0..n {
                 if let Some(c) = s.pixel(first + i) {
                     let b = &mut line[(x + i) ^ 2];
@@ -376,6 +387,7 @@ impl Shared {
     #[inline(always)]
     unsafe fn render_row(&self, y: usize, table: &[u32; 512]) {
         let shown = self.shown.load(Ordering::Relaxed);
+
         // SAFETY: rows are `stride` bytes and line buffers `width / 4`
         // words, alive while the interrupt is (see Scanout). The handler
         // reads a row while the main code may be drawing into it: at worst
@@ -421,6 +433,7 @@ impl Shared {
             &self.bands,
             new.map_or(ptr::null_mut(), InternalBox::into_raw),
         );
+
         // SAFETY: from InternalBox::into_raw, and no longer reachable.
         unsafe { free_internal(old) };
     }
@@ -433,6 +446,7 @@ impl Shared {
         } else {
             Box::into_raw(Box::new(new.to_vec()))
         };
+
         let old = self.replace(&self.sprites, new);
         // SAFETY: from Box::into_raw, and no longer reachable.
         unsafe { free(old) };
@@ -445,26 +459,32 @@ impl Shared {
 #[unsafe(link_section = ".iram1.video_isr")]
 unsafe extern "C" fn isr(arg: *mut c_void) {
     use reg::*;
+
     // SAFETY: arg is the Box<Shared> kept alive while the interrupt is
     // allocated; registers are ours (I2S1 is owned by the Video).
     unsafe {
         let s = &*(arg as *const Shared);
         let status = read(INT_ST);
         write(INT_CLR, status);
+
         if status & OUT_EOF_INT == 0 {
             return;
         }
+
         let desc = read(OUT_EOF_DES_ADDR) as usize;
         let index = (desc - s.descriptors as usize) / core::mem::size_of::<DmaDescriptor>();
+
         // Visible rows have two descriptors per scan.
         let y = index / 2 / s.scans;
         let first = (y + 1 + HALF) % s.height;
+
         if first == 0 {
             if s.swap_pending.swap(false, Ordering::Acquire) {
                 s.shown.fetch_xor(1, Ordering::Relaxed);
             }
             s.frames.fetch_add(1, Ordering::Release);
         }
+
         s.in_isr.store(true, Ordering::SeqCst);
         s.render_rows(first..first + HALF);
         s.in_isr.store(false, Ordering::SeqCst);
@@ -495,9 +515,11 @@ unsafe fn alloc_isr(shared: &Shared) -> Result<intr_handle_t, esp_err_t> {
         intr: intr_handle_t,
         err: esp_err_t,
     }
+
     unsafe extern "C" fn alloc(p: *mut c_void) {
         // SAFETY: p is the Alloc below, borrowed until the call returns.
         let a = unsafe { &mut *p.cast::<Alloc>() };
+
         a.err = unsafe {
             esp_intr_alloc(
                 periph_interrupt_t_ETS_I2S1_INTR_SOURCE as i32,
@@ -508,13 +530,16 @@ unsafe fn alloc_isr(shared: &Shared) -> Result<intr_handle_t, esp_err_t> {
             )
         };
     }
+
     let mut a = Alloc {
         arg: ptr::from_ref(shared).cast_mut().cast(),
         intr: ptr::null_mut(),
         err: ESP_OK,
     };
+
     // SAFETY: esp_ipc_call_blocking returns once alloc has run.
     let err = unsafe { esp_ipc_call_blocking(ISR_CORE, Some(alloc), ptr::from_mut(&mut a).cast()) };
+
     match (err, a.err) {
         (ESP_OK, ESP_OK) => Ok(a.intr),
         (ESP_OK, e) | (e, _) => Err(e),
@@ -573,6 +598,7 @@ impl Video {
         let height = usize::from(m.v_visible);
         let line = m.h_total() as usize;
         let bpp = bits_per_pixel(mode.info.colours);
+
         // DMA lengths must be whole words (the x ^ 2 byte order needs it
         // too), rendering is in whole bytes of pixels, and rows map onto
         // the line buffers the same way every frame.
@@ -583,6 +609,7 @@ impl Video {
         {
             return Err(VideoError::Unsupported);
         }
+
         let stride = packed::stride(width, bpp);
 
         let hsync_active = !m.h_sync_negative;
@@ -591,6 +618,7 @@ impl Video {
             (u8::from(hsync == hsync_active) << HSYNC_BIT)
                 | (u8::from(vsync == vsync_active) << VSYNC_BIT)
         };
+
         let idle = sync_bits(false, false);
 
         // Line buffers first: they need DMA-capable memory, the
@@ -599,11 +627,13 @@ impl Video {
         for _ in 0..LINE_BUFFERS {
             lines.push(CapsBuffer::<u32>::dma(width / 4).ok_or(VideoError::OutOfMemory)?);
         }
+
         // Blank line: visible (black) | front porch | sync | back porch.
         let hsync_start = width + usize::from(m.h_front_porch);
         let hsync_end = hsync_start + usize::from(m.h_sync);
         let mut blank = CapsBuffer::<u8>::dma(line).ok_or(VideoError::OutOfMemory)?;
         let mut blank_vsync = CapsBuffer::<u8>::dma(line).ok_or(VideoError::OutOfMemory)?;
+
         for x in 0..line {
             let hsync = (hsync_start..hsync_end).contains(&x);
             blank[x ^ 2] = sync_bits(hsync, false);
@@ -618,9 +648,11 @@ impl Video {
         let count = scans * (2 * height + blank_lines);
         let mut descriptors =
             CapsBuffer::<DmaDescriptor>::dma(count).ok_or(VideoError::OutOfMemory)?;
+
         let v_sync_start = height + usize::from(m.v_front_porch);
         let v_sync_end = v_sync_start + usize::from(m.v_sync);
         let mut d = 0;
+
         for y in 0..m.v_total() as usize {
             for scan in 0..scans {
                 if y < height {
@@ -641,6 +673,7 @@ impl Video {
             }
         }
         debug_assert_eq!(d, count);
+
         // Link into a loop.
         let base = descriptors.as_ptr() as u32;
         let size = core::mem::size_of::<DmaDescriptor>() as u32;
@@ -652,6 +685,7 @@ impl Video {
         for _ in 0..if mode.double_buffered { 2 } else { 1 } {
             frames.push(Frame::new(stride, height).ok_or(VideoError::OutOfMemory)?);
         }
+
         // The tables are boxed, so stay put as the frames move.
         let rows0 = frames[0].rows.as_ptr();
         let rows1 = frames[frames.len() - 1].rows.as_ptr();
@@ -660,6 +694,7 @@ impl Video {
         for (p, l) in line_ptrs.iter_mut().zip(&mut lines) {
             *p = l.as_mut_ptr();
         }
+
         let shared = InternalBox::new(Shared {
             width,
             height,
@@ -679,13 +714,16 @@ impl Video {
             in_isr: AtomicBool::new(false),
         })
         .ok_or(VideoError::OutOfMemory)?;
+
         // 64 colours are fixed; palettes start black until set.
         let sig: Vec<u8> = if bpp == 8 {
             (0..64).map(|v| signals(idle, Rgb222::new(v))).collect()
         } else {
             vec![idle; 1 << bpp]
         };
+
         shared.set_signals(&sig);
+
         // The first frame's first rows, before the DMA reaches them.
         // SAFETY: pointers set up above; LINE_BUFFERS <= height.
         unsafe { shared.render_rows(0..LINE_BUFFERS) };
@@ -694,6 +732,7 @@ impl Video {
         // SAFETY: we own I2S1 (self.pins.i2s1), and every buffer the
         // descriptors point to is kept in self.scanout until stop().
         unsafe { start_i2s(m.pixel_clock_hz, descriptors.as_ptr())? };
+
         // SAFETY: shared is boxed (fixed address) and outlives the
         // interrupt, freed in stop() before it is dropped.
         let intr = unsafe { alloc_isr(&shared) };
@@ -702,6 +741,7 @@ impl Video {
             unsafe { stop_i2s() };
             return Err(VideoError::Unsupported);
         };
+
         // SAFETY: we own I2S1.
         unsafe {
             reg::write(reg::INT_CLR, 0xffff_ffff);
@@ -738,6 +778,7 @@ impl Video {
                 esp_intr_free(s.intr);
                 stop_i2s();
             }
+
             drop(s);
         }
     }
@@ -758,12 +799,15 @@ impl Video {
         let Some(s) = self.scanout.as_mut() else {
             return;
         };
+
         if bands.is_empty() || s.bpp == 8 {
             return;
         }
+
         // One table for each distinct palette.
         let mut palettes: Vec<&[Rgb222]> = Vec::new();
         let mut list: Vec<(u16, usize)> = Vec::with_capacity(bands.len());
+
         for b in bands {
             let i = palettes
                 .iter()
@@ -774,20 +818,24 @@ impl Video {
                 });
             list.push((b.end_row, i));
         }
+
         // In internal RAM, for the interrupt handler; left as they were if
         // there is not enough.
         let Some(mut tables) = CapsBuffer::<[u32; 512]>::internal(palettes.len()) else {
             return;
         };
+
         for (t, p) in tables.iter_mut().zip(&palettes) {
             let sig: Vec<u8> = p.iter().map(|&c| signals(s.idle, c)).collect();
             *t = packed::signal_table(s.bpp, &sig);
         }
+
         let Some(new) = InternalBox::from_fn(list.len(), |i| list[i])
             .and_then(|bands| InternalBox::new(Bands { bands, tables }))
         else {
             return;
         };
+
         s.shared.set_bands(Some(new));
     }
 
@@ -805,6 +853,7 @@ impl Video {
         let Some(s) = self.scanout.as_ref() else {
             return f();
         };
+
         // The handler sets in_isr, then reads flash_busy: once in_isr is
         // seen clear after this store, no run is reading sprites, and
         // later runs see flash_busy.
@@ -821,12 +870,15 @@ impl Video {
         let Some(s) = self.scanout.as_mut() else {
             return;
         };
+
         let double = s.frames.len() == 2;
         if double {
             s.shared.swap_pending.store(true, Ordering::Release);
         }
+
         let frame = s.shared.frames.load(Ordering::Acquire);
         let start = Instant::now();
+
         // A frame takes at most 20ms; give up if the interrupt is not
         // running rather than hang.
         while s.shared.frames.load(Ordering::Acquire) == frame
@@ -834,6 +886,7 @@ impl Video {
         {
             core::hint::spin_loop();
         }
+
         if double {
             s.drawing = 1 - s.shared.shown.load(Ordering::Relaxed);
         }
@@ -843,11 +896,14 @@ impl Video {
         let Some(s) = self.scanout.as_mut() else {
             return;
         };
+
         let len = u16::try_from(pixels.len()).unwrap_or(u16::MAX);
+
         if let Some((x, y, w, _)) = clip_rect(s.width, s.height, x, y, len, 1) {
             let bpp = s.bpp;
             let row = s.frame().row_mut(usize::from(y));
             let x = usize::from(x);
+
             if bpp == 8 {
                 row[x..x + usize::from(w)].copy_from_slice(&pixels[..usize::from(w)]);
             } else {
@@ -862,11 +918,14 @@ impl Video {
         let Some(s) = self.scanout.as_mut() else {
             return;
         };
+
         let len = u16::try_from(pixels.len()).unwrap_or(u16::MAX);
+
         if let Some((x, y, w, _)) = clip_rect(s.width, s.height, x, y, len, 1) {
             let bpp = s.bpp;
             let row = s.frame().row(usize::from(y));
             let x = usize::from(x);
+
             if bpp == 8 {
                 pixels[..usize::from(w)].copy_from_slice(&row[x..x + usize::from(w)]);
             } else {
@@ -881,11 +940,14 @@ impl Video {
         let Some(s) = self.scanout.as_mut() else {
             return;
         };
+
         let Some((x, y, w, h)) = clip_rect(s.width, s.height, x, y, w, h) else {
             return;
         };
+
         let bpp = s.bpp;
         let (x0, x1) = (usize::from(x), usize::from(x + w));
+
         for row in usize::from(y)..usize::from(y + h) {
             packed::fill(s.frame().row_mut(row), bpp, x0, x1, pixel);
         }
@@ -895,11 +957,14 @@ impl Video {
         let Some(s) = self.scanout.as_mut() else {
             return;
         };
+
         let Some((x, y, w, h)) = clip_rect(s.width, s.height, x, y, w, h) else {
             return;
         };
+
         let bpp = s.bpp;
         let (x0, x1) = (usize::from(x), usize::from(x + w));
+
         for row in usize::from(y)..usize::from(y + h) {
             packed::xor(s.frame().row_mut(row), bpp, x0, x1, pixel);
         }
@@ -910,32 +975,40 @@ impl Video {
         let Some(s) = self.scanout.as_mut() else {
             return;
         };
+
         let Some((sx, sy, w, h, dx, dy)) = clip_copy(s.width, s.height, sx, sy, w, h, dx, dy)
         else {
             return;
         };
+
         let bpp = s.bpp;
         let (sx, dx, w) = (usize::from(sx), usize::from(dx), usize::from(w));
+
         if sy == dy {
             // Each row onto itself: through scratch, the source's bytes only.
             let n = packed::per_byte(bpp);
             let bytes = sx / n..(sx + w).div_ceil(n);
             let mut scratch = core::mem::take(&mut s.scratch);
+
             for y in usize::from(sy)..usize::from(sy + h) {
                 let row = s.frame().row_mut(y);
                 scratch[bytes.clone()].copy_from_slice(&row[bytes.clone()]);
                 packed::copy(&scratch, sx, row, dx, w, bpp);
             }
+
             s.scratch = scratch;
             return;
         }
+
         // Between distinct rows, copying away from the direction of travel.
         let (sy, dy) = (usize::from(sy), usize::from(dy));
         let frame = s.frame();
+
         let mut copy = |r: usize| {
             let (src, dst) = frame.row_pair(sy + r, dy + r);
             packed::copy(src, sx, dst, dx, w, bpp);
         };
+
         if dy > sy {
             (0..usize::from(h)).rev().for_each(&mut copy);
         } else {
@@ -950,10 +1023,12 @@ impl Video {
         let Some(s) = self.scanout.as_mut() else {
             return;
         };
+
         let Some((_, sy, _, h, _, dy)) = clip_copy(s.width, s.height, 0, sy, s.width, h, 0, dy)
         else {
             return;
         };
+
         s.frame()
             .move_rows(usize::from(sy), usize::from(h), usize::from(dy));
     }
@@ -971,6 +1046,7 @@ impl Video {
             (p.hsync.pin(), HSYNC_BIT),
             (p.vsync.pin(), VSYNC_BIT),
         ];
+
         for (pin, bit) in pins {
             // SAFETY: we own these pins (self.pins).
             unsafe {
@@ -1011,8 +1087,10 @@ unsafe fn start_i2s(
     descriptors: *const DmaDescriptor,
 ) -> Result<(), VideoError> {
     use reg::*;
+
     // Make descriptor and buffer writes visible before the DMA reads them.
     compiler_fence(Ordering::SeqCst);
+
     unsafe {
         periph_module_enable(periph_module_t_PERIPH_I2S1_MODULE);
 
@@ -1034,6 +1112,7 @@ unsafe fn start_i2s(
             periph_module_disable(periph_module_t_PERIPH_I2S1_MODULE);
             return Err(VideoError::Unsupported);
         }
+
         write(
             CLKM_CONF,
             (2 << CLKM_DIV_NUM_S) | (0 << CLKM_DIV_B_S) | (1 << CLKM_DIV_A_S) | CLKA_ENA,
@@ -1065,11 +1144,13 @@ unsafe fn start_i2s(
 /// Caller must own I2S1, which [`start_i2s`] started.
 unsafe fn stop_i2s() {
     use reg::*;
+
     unsafe {
         clear(CONF, TX_START);
         set(OUT_LINK, OUTLINK_STOP);
         periph_module_disable(periph_module_t_PERIPH_I2S1_MODULE);
         periph_rtc_apll_release();
     }
+
     compiler_fence(Ordering::SeqCst);
 }

@@ -52,6 +52,7 @@ impl Context {
         let mut graphics = self.graphics.clone();
         graphics.path.clear();
         graphics.last_plot = 0;
+
         Self {
             text: self.text.copied(),
             graphics,
@@ -109,6 +110,7 @@ impl<H: Hal> RustyVdp<H> {
         let Some(command) = self.read_byte_t() else {
             return;
         };
+
         match command {
             CONTEXT_SELECT => {
                 if let Some(id) = self.read_byte_t() {
@@ -161,6 +163,7 @@ impl<H: Hal> RustyVdp<H> {
             CONTEXT_DEBUG => {
                 let c = &self.contexts;
                 let (id, size, count) = (c.id, c.below.len() + 1, c.others.len() + 1);
+
                 debug_log!(
                     self,
                     "vdu_sys_context: selected context stack ID {}\n\r",
@@ -180,8 +183,10 @@ impl<H: Hal> RustyVdp<H> {
         if id == current {
             return;
         }
+
         let mut stack = std::mem::take(&mut self.contexts.below);
         stack.push(self.live_context());
+
         match self.contexts.others.remove(&id) {
             Some(mut new) => {
                 self.contexts.others.insert(current, stack);
@@ -198,6 +203,7 @@ impl<H: Hal> RustyVdp<H> {
                 self.graphics = top.graphics;
             }
         }
+
         self.contexts.id = id;
     }
 
@@ -205,6 +211,7 @@ impl<H: Hal> RustyVdp<H> {
     fn save_context(&mut self) {
         let copy = self.live_context().copied();
         self.contexts.below.push(self.live_context());
+
         self.text = copy.text;
         self.graphics = copy.graphics;
     }
@@ -217,6 +224,7 @@ impl<H: Hal> RustyVdp<H> {
             self.save_context();
             return;
         }
+
         let top = if id == self.contexts.id {
             self.live_context()
         } else {
@@ -225,6 +233,7 @@ impl<H: Hal> RustyVdp<H> {
                 .expect("context stacks are never empty")
                 .clone()
         };
+
         self.contexts.below.push(self.live_context());
         self.activate_context(top.copied());
     }
@@ -245,9 +254,11 @@ impl<H: Hal> RustyVdp<H> {
             self.reset_context();
             return true;
         }
+
         let colours = self.palette.colours();
         let screen = self.screen_rect();
         let (t, g) = (&mut self.text, &mut self.graphics);
+
         if flags & RESET_GPAINT != 0 {
             // agon-vdp's resetGraphicsPainting sets the text colours' logical
             // colours too, but leaves their colours.
@@ -255,36 +266,45 @@ impl<H: Hal> RustyVdp<H> {
             (t.gfg_index, t.fg_index) = (15 % colours, 15 % colours);
             (t.gfg, t.gbg) = (Rgb222::WHITE, Rgb222::BLACK);
             (g.fg_paint, g.bg_paint) = (PAINT_SET, PAINT_SET);
+
             // resetGraphicsOptions.
             g.line.thickness = 1;
             g.current_bitmap = BITMAP_BASE_ID;
             g.line.set_pattern_length(0);
             g.bitmap_transform = ALL_BUFFERS;
         }
+
         if flags & RESET_GPOS != 0 {
             g.set_logical_coords(true);
             g.set_origin(0, 0);
             for _ in 0..3 {
                 g.push_point(0, 0);
             }
+
             t.graphics_viewport = screen;
         }
+
         if flags & RESET_FONTS != 0 {
             (t.text_font, t.graphics_font) = (None, None);
         }
+
         if flags & RESET_TBEHAVIOUR != 0 {
             t.behaviour = CursorBehaviour::default();
         }
+
         // After the rest of `t`: it touches nothing else.
         if flags & RESET_TPAINT != 0 {
             self.reset_text_painting();
         }
+
         if flags & RESET_TCURSOR != 0 {
             self.reset_text_cursor();
         }
+
         if flags & RESET_CHAR2BITMAP != 0 {
             self.graphics.char_bitmaps = [ALL_BUFFERS; 256];
         }
+
         flags & (RESET_FONTS | RESET_TBEHAVIOUR | RESET_TCURSOR) != 0
     }
 
@@ -306,11 +326,14 @@ impl<H: Hal> RustyVdp<H> {
         t.cursor_enabled = true;
         t.cursor_flashing = true;
         t.cursor_flash_rate = CURSOR_PHASE;
+
         (t.cursor_v_start, t.cursor_v_end) = (0, 255);
         (t.cursor_h_start, t.cursor_h_end) = (0, 255);
+
         t.viewport = screen;
         t.graphics_cursor = false;
         t.graphics_viewport_active = false;
+
         t.cursor_home();
         t.set_paged_mode(PAGED_DISABLED);
     }

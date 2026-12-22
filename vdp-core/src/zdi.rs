@@ -52,6 +52,7 @@ const REPLY_POLL: Duration = Duration::from_millis(100);
 // The ZDI read/write bit.
 const ZDI_READ: bool = true;
 const ZDI_WRITE: bool = false;
+
 // Separators between bytes.
 const ZDI_CMD_CONTINUE: bool = false;
 const ZDI_CMD_DONE: bool = true;
@@ -191,11 +192,13 @@ fn strtoul(s: &[u8], base: u32) -> (u32, usize) {
     while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r') {
         i += 1;
     }
+
     let mut negative = false;
     if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
         negative = s[i] == b'-';
         i += 1;
     }
+
     let digit = |b: u8| char::from(b).to_digit(base);
     if base == 16
         && s.get(i) == Some(&b'0')
@@ -204,6 +207,7 @@ fn strtoul(s: &[u8], base: u32) -> (u32, usize) {
     {
         i += 2;
     }
+
     let start = i;
     let mut value: u32 = 0;
     let mut overflow = false;
@@ -214,14 +218,17 @@ fn strtoul(s: &[u8], base: u32) -> (u32, usize) {
         }
         i += 1;
     }
+
     if i == start {
         return (0, 0);
     }
+
     if overflow {
         value = u32::MAX;
     } else if negative {
         value = value.wrapping_neg();
     }
+
     (value, i)
 }
 
@@ -263,17 +270,21 @@ impl<H: Hal> RustyVdp<H> {
         if !self.console_mode {
             return false;
         }
+
         let Some(b) = self.hal.dbg_serial_read(Duration::ZERO) else {
             return false;
         };
+
         if self.zdi.active {
             self.zdi_process_cmd(b);
             return false;
         }
+
         if b == 0x1A {
             self.zdi_enter();
             return false;
         }
+
         self.key_item(KeyItem {
             vk: vk::NONE,
             down: true,
@@ -281,6 +292,7 @@ impl<H: Hal> RustyVdp<H> {
             modifiers: Default::default(),
             scancode: [0; 8],
         });
+
         true
     }
 
@@ -296,6 +308,7 @@ impl<H: Hal> RustyVdp<H> {
 
     fn zdi_read_register(&mut self, regnr: u8) -> u8 {
         use ZdiOp::*;
+
         let mut value = [0];
         let ops = [
             Start,
@@ -305,12 +318,14 @@ impl<H: Hal> RustyVdp<H> {
             separator(false),
             DelayUs(3),
         ];
+
         self.hal.zdi_transfer(&ops, &mut value);
         value[0]
     }
 
     fn zdi_write_register(&mut self, regnr: u8, value: u8) {
         use ZdiOp::*;
+
         let ops = [
             Start,
             register(regnr, ZDI_WRITE),
@@ -319,6 +334,7 @@ impl<H: Hal> RustyVdp<H> {
             separator(true),
             DelayUs(3),
         ];
+
         self.hal.zdi_transfer(&ops, &mut []);
     }
 
@@ -326,10 +342,12 @@ impl<H: Hal> RustyVdp<H> {
     /// `ZDI_RD_MEM`).
     fn zdi_read_registers(&mut self, regnr: u8, values: &mut [u8]) {
         use ZdiOp::*;
+
         let mut ops = vec![Start, register(regnr, ZDI_READ)];
         for _ in 0..values.len() {
             ops.extend([separator(ZDI_CMD_CONTINUE), DelayUs(3), Read]);
         }
+
         ops.extend([separator(ZDI_CMD_DONE), DelayUs(3)]);
         self.hal.zdi_transfer(&ops, values);
     }
@@ -338,10 +356,12 @@ impl<H: Hal> RustyVdp<H> {
     /// `ZDI_WR_MEM`).
     fn zdi_write_registers(&mut self, regnr: u8, values: &[u8]) {
         use ZdiOp::*;
+
         let mut ops = vec![Start, register(regnr, ZDI_WRITE)];
         for &v in values {
             ops.extend([separator(ZDI_CMD_CONTINUE), DelayUs(3), byte(v)]);
         }
+
         ops.extend([separator(ZDI_CMD_DONE), DelayUs(3)]);
         self.hal.zdi_transfer(&ops, &mut []);
     }
@@ -363,6 +383,7 @@ impl<H: Hal> RustyVdp<H> {
         if matches!(rw, Rw::SetAdl | Rw::ResetAdl) {
             return 0;
         }
+
         let mut values = [0; 3];
         self.zdi_read_registers(ZDI_RD_L, &mut values);
         u32::from_le_bytes([values[0], values[1], values[2], 0])
@@ -397,6 +418,7 @@ impl<H: Hal> RustyVdp<H> {
             c(0x40, '4'),
             c(0x01, 'S')
         );
+
         self.zdi_print(&s);
     }
 
@@ -417,6 +439,7 @@ impl<H: Hal> RustyVdp<H> {
         self.zdi.debug_flags |= 0x81;
         self.zdi_write_register(ZDI_BRK_CTL, self.zdi.debug_flags);
         self.zdi_print_debug_status();
+
         self.zdi.debug_flags &= 0xFE;
         self.zdi_write_register(ZDI_BRK_CTL, self.zdi.debug_flags);
         self.zdi_print_debug_status();
@@ -436,6 +459,7 @@ impl<H: Hal> RustyVdp<H> {
     fn zdi_debug_breakpoint_enable(&mut self, index: u8, address: u32) {
         let [l, h, u, _] = address.to_le_bytes();
         self.zdi_write_registers(ZDI_ADDR0_L.wrapping_add(index.wrapping_mul(4)), &[l, h, u]);
+
         self.zdi.debug_flags |= Self::breakpoint_bit(index);
         self.zdi_write_register(ZDI_BRK_CTL, self.zdi.debug_flags);
         self.zdi_print_debug_status();
@@ -464,14 +488,18 @@ impl<H: Hal> RustyVdp<H> {
         self.zdi.line = [0; LINE_SIZE];
         self.zdi.charcnt = 0;
         self.zdi.upper_address = 0;
+
         // As agon-vdp, this is read before TCK is driven.
         if self.zdi_debug_breakpoint_reached() {
             self.zdi.debug_flags |= 0x80;
         }
+
         self.zdi.active = true;
         self.hal.zdi_transfer(&[ZdiOp::ClockHigh], &mut []);
+
         let pid = self.zdi_get_productid();
         let rev = self.zdi_read_register(ZDI_ID_REV);
+
         // As agon-vdp: `&&`, so either matching is enough.
         if pid != 0x0007 && rev != 0xAA {
             self.zdi.active = false;
@@ -480,6 +508,7 @@ impl<H: Hal> RustyVdp<H> {
             self.zdi_print("\r\n*");
             return;
         }
+
         self.zdi_print(&format!("\r\nZDI mode EZ80: {pid:X}.{rev:X}\r\n#"));
     }
 
@@ -487,11 +516,13 @@ impl<H: Hal> RustyVdp<H> {
         if self.zdi_available_break_point() > 0 {
             self.zdi_print("\r\n(exiting, breakpoint active)");
         }
+
         if self.zdi_debug_breakpoint_reached() {
             self.zdi_print("\r\n(exiting, break active)");
         } else {
             self.zdi_print("\r\n(exiting)");
         }
+
         self.zdi.active = false;
         self.zdi_print("\r\n*");
     }
@@ -528,34 +559,41 @@ impl<H: Hal> RustyVdp<H> {
         if running {
             self.zdi_debug_break();
         }
+
         self.zdi_read_cpu(Rw::SetAdl);
         let pc = self.zdi_read_cpu(Rw::Pc);
         let af = self.zdi_read_cpu(Rw::Af);
         let f = (af >> 8) & 0xFF;
         let mbase = (af >> 16) & 0xFF;
+
         let bc = self.zdi_read_cpu(Rw::Bc);
         let de = self.zdi_read_cpu(Rw::De);
         let hl = self.zdi_read_cpu(Rw::Hl);
         let ix = self.zdi_read_cpu(Rw::Ix);
         let iy = self.zdi_read_cpu(Rw::Iy);
         let spl = self.zdi_read_cpu(Rw::Sp);
+
         self.zdi_read_cpu(Rw::ResetAdl);
         let sps = self.zdi_read_cpu(Rw::Sp) as u16;
         if status & 0x10 != 0 {
             self.zdi_read_cpu(Rw::SetAdl);
         }
+
         // Reading R and I destroys A and the PC: put them back.
         let r = self.zdi_cpu_instruction_ld_r();
         let i = self.zdi_cpu_instruction_ld_i();
         self.zdi_write_cpu(Rw::Af, af);
         self.zdi_write_cpu(Rw::Pc, pc);
+
         if running {
             self.zdi_debug_continue();
         }
+
         self.zdi_print(&format!(
             "\r\nA={:02X} BC={bc:06X} DE={de:06X} HL={hl:06X} IX={ix:06X} IY={iy:06X} SPL={spl:06X}",
             af & 0xFF
         ));
+
         let fl = |bit: u32, set: char, clear: char| if f & bit != 0 { set } else { clear };
         let st = |bit: u8, set: char| if status & bit != 0 { set } else { '.' };
         self.zdi_print(&format!(
@@ -573,21 +611,26 @@ impl<H: Hal> RustyVdp<H> {
             // As agon-vdp: the same bit as M.
             st(0x08, 'I'),
         ));
+
         if matches!(state, Report::Break | Report::Step) {
             let mut mem = [0; 8];
             self.zdi_read_memory(pc, &mut mem);
+
             let mut s = format!("\r\n{pc:06X}");
             for b in mem {
                 s += &format!(" {b:02X}");
             }
+
             self.zdi_print(&s);
             self.zdi_write_cpu(Rw::Pc, pc);
         }
+
         let prompt = match state {
             Report::Break => "break",
             Report::Step => "step",
             Report::RegOnly => "registers",
         };
+
         self.zdi_print(&format!("\r\n({prompt})\r\n#"));
     }
 
@@ -602,6 +645,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             size
         };
+
         for (i, &b) in memory.iter().enumerate() {
             let i = i as u16;
             if i.is_multiple_of(line_len) {
@@ -616,6 +660,7 @@ impl<H: Hal> RustyVdp<H> {
                     );
                     checksum = 0;
                 }
+
                 let pc = i.wrapping_add(start as u16);
                 s += &format!(":{line_len:02X}{pc:04X}00");
                 checksum = checksum
@@ -623,6 +668,7 @@ impl<H: Hal> RustyVdp<H> {
                     .wrapping_add((pc >> 8) as u8)
                     .wrapping_add(pc as u8);
             }
+
             checksum = checksum.wrapping_add(b);
             s += &format!("{b:02X}");
             if i % line_len == line_len - 1 {
@@ -630,9 +676,11 @@ impl<H: Hal> RustyVdp<H> {
                 checksum = 0;
             }
         }
+
         if last {
             s += ":00000001FF\r\n#";
         }
+
         self.zdi_print(&s);
     }
 
@@ -646,19 +694,23 @@ impl<H: Hal> RustyVdp<H> {
         let address = hex(self.zdi.field(3, 4)) as u16;
         let record_type = hex(self.zdi.field(7, 2)) as u8;
         let expected = hex(self.zdi.field(charcnt - 2, 2)) as u8;
+
         let mut check = len
             .wrapping_add((address >> 8) as u8)
             .wrapping_add(address as u8)
             .wrapping_add(record_type);
+
         if record_type == 0 {
             let pc = self.zdi_read_cpu(Rw::Pc);
             let address = (u32::from(self.zdi.upper_address) << 16) + u32::from(address);
             let memory: Vec<u8> = (0..usize::from(len))
                 .map(|i| hex(self.zdi.field(9 + i * 2, 2)) as u8)
                 .collect();
+
             for &b in &memory {
                 check = check.wrapping_add(b);
             }
+
             if (!check).wrapping_add(1) != expected {
                 self.zdi_print("!");
             } else {
@@ -667,17 +719,20 @@ impl<H: Hal> RustyVdp<H> {
             }
             self.zdi_write_cpu(Rw::Pc, pc);
         }
+
         if record_type == 1 {
             if !self.zdi.cpu_was_at_breakpoint {
                 self.zdi_debug_continue();
             }
             self.zdi_print("\r\n#");
         }
+
         if record_type == 4 || record_type == 2 {
             self.zdi.cpu_was_at_breakpoint = self.zdi_debug_breakpoint_reached();
             if !self.zdi.cpu_was_at_breakpoint {
                 self.zdi_debug_break();
             }
+
             self.zdi.upper_address = hex(self.zdi.field(9, 4)) as u8;
         }
     }
@@ -720,6 +775,7 @@ impl<H: Hal> RustyVdp<H> {
             self.zdi_cmd_report(Report::Break);
             return;
         }
+
         let text = self.zdi.text(1);
         let (address, used) = strtoul(text, 16);
         let rest = &text[used..];
@@ -728,6 +784,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             (strtoul(rest, 16).0 as u8).wrapping_sub(1)
         };
+
         if bp != 0xFF {
             self.zdi_debug_breakpoint_enable(bp, address);
             let n = u32::from(bp) + 1;
@@ -780,12 +837,15 @@ impl<H: Hal> RustyVdp<H> {
             if already_breaked {
                 self.zdi_debug_continue();
             }
+
             let command = self.zdi.text(2).to_vec();
             self.zdi_ez80_serial_write(&command);
             self.zdi_ez80_serial_write(b"\r\n");
+
             if already_breaked {
                 self.zdi_debug_break();
             }
+
             self.zdi_print("\r\n(command send to MOS)\r\n#");
         }
     }
@@ -797,6 +857,7 @@ impl<H: Hal> RustyVdp<H> {
             if !already_breaked {
                 self.zdi_debug_break();
             }
+
             self.zdi_write_cpu(Rw::Pc, address);
             if !already_breaked {
                 self.zdi_print(&format!("\r\n(jumping to 0x{address:06X})\r\n#"));
@@ -825,27 +886,33 @@ impl<H: Hal> RustyVdp<H> {
             self.zdi_print("\r\n(error, no start address)\r\n#");
             return;
         }
+
         let already_breaked = self.zdi_debug_breakpoint_reached();
         if !already_breaked {
             self.zdi_debug_break();
         }
+
         let pc = self.zdi_read_cpu(Rw::Pc);
         let (mut address, size) = self.zdi_address_and_size();
         let mut size = size.unwrap_or(u32::from(LINE_LENGTH));
         let total_size = size;
+
         while size > 0 {
             let chunksize = size.min(u32::from(CHUNK_SIZE)) as u8;
             let mut mem = [0u8; CHUNK_SIZE as usize];
             self.zdi_read_memory(address, &mut mem[..usize::from(chunksize)]);
+
             self.hal.dbg_serial_write(&[chunksize]);
             self.hal.dbg_serial_write(&mem);
             let sum = checksum(&mem[..usize::from(chunksize)]);
             self.hal.dbg_serial_write(&[sum]);
+
             let ch = loop {
                 if let Some(b) = self.hal.dbg_serial_read(REPLY_POLL) {
                     break b;
                 }
             };
+
             match ch {
                 b'+' => {
                     size -= u32::from(chunksize);
@@ -859,10 +926,12 @@ impl<H: Hal> RustyVdp<H> {
                 _ => {}
             }
         }
+
         self.zdi_write_cpu(Rw::Pc, pc);
         if !already_breaked {
             self.zdi_debug_continue();
         }
+
         self.zdi_print(&format!("\r\n({total_size} bytes transferred)\r\n#"));
     }
 
@@ -872,23 +941,28 @@ impl<H: Hal> RustyVdp<H> {
             self.zdi_print("\r\n(error, no start address)\r\n#");
             return;
         }
+
         self.zdi_print("\r\n");
         let already_breaked = self.zdi_debug_breakpoint_reached();
         if !already_breaked {
             self.zdi_debug_break();
         }
+
         let pc = self.zdi_read_cpu(Rw::Pc);
         let (mut address, size) = self.zdi_address_and_size();
         let mut size = size.map_or(LINE_LENGTH, |s| s as u16);
+
         while size > 0 {
             let chunk = size.min(LINE_LENGTH);
             let mut mem = vec![0; usize::from(chunk)];
             let last = size <= chunk;
+
             self.zdi_read_memory(address, &mut mem);
             self.zdi_bin_to_intel_hex(&mem, address, last);
             address = address.wrapping_add(u32::from(chunk));
             size -= chunk;
         }
+
         self.zdi_write_cpu(Rw::Pc, pc);
         if !already_breaked {
             self.zdi_debug_continue();
@@ -918,6 +992,7 @@ impl<H: Hal> RustyVdp<H> {
         self.zdi_debug_break();
         self.zdi_read_cpu(Rw::SetAdl);
         self.zdi_cpu_instruction_di();
+
         for (regnr, value) in [
             // GPIO.
             (PB_DDR, 0xFF),
@@ -962,6 +1037,7 @@ impl<H: Hal> RustyVdp<H> {
         ] {
             self.zdi_cpu_instruction_out(regnr, value);
         }
+
         self.zdi_write_cpu(Rw::Sp, 0x0B_FFFF);
         self.zdi_write_cpu(Rw::Pc, 0x00_0000);
         self.zdi_cmd_report(Report::Break);
@@ -1013,10 +1089,12 @@ impl<H: Hal> RustyVdp<H> {
                 if key == b':' {
                     self.zdi.ihexmode = true;
                 }
+
                 // As printf's %c into a C string: NUL is not sent.
                 if !self.zdi.ihexmode && key != 0 {
                     self.hal.dbg_serial_write(&[key]);
                 }
+
                 if usize::from(self.zdi.charcnt) < LINE_SIZE {
                     self.zdi.line[usize::from(self.zdi.charcnt)] = key;
                     self.zdi.charcnt += 1;
@@ -1086,6 +1164,7 @@ mod tests {
                     let r = usize::from(v & 0x7F);
                     let data =
                         u32::from_le_bytes([self.wr_data[0], self.wr_data[1], self.wr_data[2], 0]);
+
                     match (v & 0x80 != 0, r) {
                         (_, 8) => self.adl = true,
                         (_, 9) => self.adl = false,
@@ -1107,6 +1186,7 @@ mod tests {
                             (0xED, 0x57) => *af = (*af & !0xFF) | 0x49,
                             _ => {}
                         }
+
                         // Running an instruction moves the PC on.
                         self.cpu[Rw::Pc as usize] += 2;
                         self.executed.push(ins);
@@ -1127,6 +1207,7 @@ mod tests {
             self.transfers += 1;
             let mut reg = None;
             let mut reads = data.iter_mut();
+
             for op in ops {
                 match *op {
                     ZdiOp::Start => reg = None,
@@ -1152,6 +1233,7 @@ mod tests {
                     _ => {}
                 }
             }
+
             assert!(reads.next().is_none(), "data has a byte per read");
         }
     }
@@ -1164,10 +1246,12 @@ mod tests {
                 ez80.borrow_mut().transfer(ops, data)
             }));
         }
+
         vdp.write_vdu(&[23, 0, 0xFE, 1]);
         let hal = vdp.hal();
         hal.dbg_serial.clear();
         hal.vdp_tx.clear();
+
         vdp
     }
 
@@ -1175,9 +1259,11 @@ mod tests {
     fn type_keys(vdp: &mut RustyVdp<TestHal>, keys: &[u8]) -> String {
         vdp.hal().dbg_serial.clear();
         vdp.hal().dbg_rx.extend(keys);
+
         while !vdp.hal().dbg_rx.is_empty() {
             vdp.process_next();
         }
+
         String::from_utf8_lossy(&vdp.hal().dbg_serial).into_owned()
     }
 
@@ -1202,19 +1288,24 @@ mod tests {
         vdp.hal().dbg_serial.clear();
         vdp.write_vdu(b"x");
         assert!(vdp.hal().dbg_serial.is_empty(), "not echoed when off");
+
         vdp.write_vdu(&[23, 0, 0xFE, 1]);
         // It was off when the command started.
         assert!(vdp.hal().dbg_serial.is_empty());
+
         // VDU 1's character is echoed; other arguments are not.
         vdp.write_vdu(&[b'H', b'i', 13, 10, 17, 2, 1, b'p']);
         assert_eq!(vdp.hal().dbg_serial, b"Hi\r\n\x11\x01p");
+
         // The printer adds nothing to it.
         vdp.hal().dbg_serial.clear();
         vdp.write_vdu(&[2, b'A', 13, 3]);
         assert_eq!(vdp.hal().dbg_serial, b"\x02A\r\x03");
+
         vdp.hal().dbg_serial.clear();
         vdp.write_vdu(&[23, 0, 0xFE, 0]);
         assert_eq!(vdp.hal().dbg_serial, [23]);
+
         vdp.hal().dbg_serial.clear();
         vdp.write_vdu(b"B");
         assert_eq!(vdp.hal().dbg_serial, b"");
@@ -1236,6 +1327,7 @@ mod tests {
             vdp.hal().vdp_tx,
             [0x81, 4, b'a', 0, 0, 1, 0x81, 4, b'\r', 0, 0, 1]
         );
+
         // Not when console mode is off.
         vdp.write_vdu(&[23, 0, 0xFE, 0]);
         vdp.hal().vdp_tx.clear();
@@ -1253,6 +1345,7 @@ mod tests {
             out,
             "\r\n(invalid EZ80 response, check ZDI connection: FFFF.FF)\r\n*"
         );
+
         // Back to typing keys.
         type_keys(&mut vdp, b"r");
         assert_eq!(vdp.hal().vdp_tx, [0x81, 4, b'r', 0, 0, 1]);
@@ -1263,13 +1356,16 @@ mod tests {
         let cpu = ez80();
         let mut vdp = console_vdp(Some(cpu.clone()));
         assert_eq!(type_keys(&mut vdp, b"\x1a"), "\r\nZDI mode EZ80: 7.AA\r\n#");
+
         let help = type_keys(&mut vdp, b"h\r");
         assert!(help.starts_with("h\r\nh                              - help "));
         assert!(help.ends_with("sends command to EZ80 to be executed\r\n#"));
         assert_eq!(type_keys(&mut vdp, b"?\r"), "?\r\n(unknown command)\r\n#");
+
         // Backspace.
         assert_eq!(type_keys(&mut vdp, b"y\x08h\r").len(), help.len() + 4);
         assert_eq!(type_keys(&mut vdp, b"q"), "\r\n(exiting)\r\n*");
+
         // Keys go to MOS again; nothing went while in the debugger.
         assert!(vdp.hal().vdp_tx.is_empty());
         type_keys(&mut vdp, b"q");
@@ -1290,8 +1386,10 @@ mod tests {
             c.memory
                 .extend((0..8).map(|i| (0x04_0010 + i, i as u8 + 0xA0)));
         }
+
         let mut vdp = console_vdp(Some(cpu.clone()));
         type_keys(&mut vdp, b"\x1a");
+
         let out = type_keys(&mut vdp, b"r\r");
         assert_eq!(
             out,
@@ -1300,12 +1398,14 @@ mod tests {
              \r\nF=C1 PZ.VSC   STAT=..A.. PC=040010 MBASE=12  I=49 R=52 SPS=FFFE\
              \r\n(registers)\r\n#"
         );
+
         // A and the PC are put back; the eZ80 runs again.
         let c = cpu.borrow();
         assert_eq!(c.cpu[Rw::Af as usize], 0x12_C1_42);
         assert_eq!(c.cpu[Rw::Pc as usize], 0x04_0010);
         assert!(!c.stopped() && c.adl);
         drop(c);
+
         // Stopped: the bytes at the PC as well.
         let out = type_keys(&mut vdp, b"b\r");
         assert!(
@@ -1313,6 +1413,7 @@ mod tests {
             "{out}"
         );
         assert!(cpu.borrow().stopped());
+
         let out = type_keys(&mut vdp, b"c\r");
         assert_eq!(out, "c\r\n(break control: ......)\r\n(continue)\r\n#");
         assert_eq!(type_keys(&mut vdp, b"c\r"), "c\r\n#");
@@ -1323,23 +1424,28 @@ mod tests {
         let cpu = ez80();
         let mut vdp = console_vdp(Some(cpu.clone()));
         type_keys(&mut vdp, b"\x1a");
+
         let out = type_keys(&mut vdp, b"b 4abcd\r");
         assert_eq!(
             out,
             "b 4abcd\r\n(break control: .1....)\r\n(bp1 set to 0x04ABCD)\r\n#"
         );
+
         let out = type_keys(&mut vdp, b"b 123 3\r");
         assert_eq!(
             out,
             "b 123 3\r\n(break control: .1.3..)\r\n(bp3 set to 0x000123)\r\n#"
         );
+
         assert_eq!(
             cpu.borrow().bp_regs[..12],
             [0xCD, 0xAB, 4, 0, 0, 0, 0, 0, 0x23, 1, 0, 0]
         );
         assert_eq!(cpu.borrow().brk_ctl, 0x28);
+
         let out = type_keys(&mut vdp, b"d 1\r");
         assert_eq!(out, "d 1\r\n(break control: ...3..)\r\n(bp1 disabled)\r\n#");
+
         assert_eq!(
             type_keys(&mut vdp, b"d 5\r"),
             "d 5\r\n(error, not more than 4 hw breakpoints)\r\n#"
@@ -1348,7 +1454,9 @@ mod tests {
             type_keys(&mut vdp, b"d\r"),
             "d\r\n(error, specify breakpoint)\r\n#"
         );
+
         assert_eq!(type_keys(&mut vdp, b"q"), "\r\n(exiting)\r\n*");
+
         // bp 3 is set, bp 1 free: agon-vdp only tells of bp 1.
         type_keys(&mut vdp, b"\x1ab 1\r");
         assert_eq!(
@@ -1364,8 +1472,10 @@ mod tests {
             .memory
             .extend((0..0x22).map(|i| (0x04_FFF0 + i, i as u8)));
         cpu.borrow_mut().cpu[Rw::Pc as usize] = 0x1234;
+
         let mut vdp = console_vdp(Some(cpu.clone()));
         type_keys(&mut vdp, b"\x1a");
+
         let out = type_keys(&mut vdp, b"x 4fff0 22\r");
         assert_eq!(
             out,
@@ -1377,8 +1487,10 @@ mod tests {
              :00000001FF\r\n#\
              \r\n(break control: ......)"
         );
+
         assert_eq!(cpu.borrow().cpu[Rw::Pc as usize], 0x1234);
         assert!(!cpu.borrow().stopped());
+
         assert_eq!(
             type_keys(&mut vdp, b"x\r"),
             "x\r\n(error, no start address)\r\n#"
@@ -1391,30 +1503,36 @@ mod tests {
         cpu.borrow_mut()
             .memory
             .extend((0..40).map(|i| (0x100 + i, i as u8 + 1)));
+
         let mut vdp = console_vdp(Some(cpu.clone()));
         type_keys(&mut vdp, b"\x1a");
         vdp.hal().dbg_serial.clear();
+
         // Each block is answered: resend the first, then take both.
         vdp.hal().dbg_rx.extend(b"X 100 28\r?++");
         vdp.process_next();
         while !vdp.hal().dbg_rx.is_empty() {
             vdp.process_next();
         }
+
         let out = vdp.hal().dbg_serial.clone();
         let first: Vec<u8> = (1..=30).collect();
         let mut block1 = vec![30];
         block1.extend(&first);
         block1.push(checksum(&first));
+
         let second: Vec<u8> = (31..=40).collect();
         let mut block2 = vec![10];
         block2.extend(&second);
         block2.extend([0; 20]);
         block2.push(checksum(&second));
+
         let mut expected = b"X 100 28\r\n(break control: N.....)".to_vec();
         expected.extend(&block1);
         expected.extend(&block1);
         expected.extend(&block2);
         expected.extend(b"\r\n(break control: ......)\r\n(40 bytes transferred)\r\n#");
+
         assert_eq!(
             String::from_utf8_lossy(&out),
             String::from_utf8_lossy(&expected)
@@ -1427,21 +1545,25 @@ mod tests {
         cpu.borrow_mut().cpu[Rw::Pc as usize] = 0x55;
         let mut vdp = console_vdp(Some(cpu.clone()));
         type_keys(&mut vdp, b"\x1a");
+
         let out = type_keys(
             &mut vdp,
             b":020000040004F6\r:0400100001020304E2\r:0400200001020304FF\r:00000001FF\r",
         );
+
         // Not echoed; a dot for each good record, a ! for a bad one.
         assert_eq!(
             out,
             "\r\n(break control: N.....).!\r\n(break control: ......)\r\n#"
         );
+
         let c = cpu.borrow();
         let stored: Vec<u8> = (0x04_0010..0x04_0014).map(|a| c.memory[&a]).collect();
         assert_eq!(stored, [1, 2, 3, 4]);
         assert!(!c.memory.contains_key(&0x04_0020));
         assert_eq!(c.cpu[Rw::Pc as usize], 0x55);
         drop(c);
+
         assert_eq!(
             type_keys(&mut vdp, b":0011\r"),
             "\r\n(wrong Intel Hex format)\r\n#"
@@ -1453,14 +1575,17 @@ mod tests {
         let cpu = ez80();
         let mut vdp = console_vdp(Some(cpu.clone()));
         type_keys(&mut vdp, b"\x1a");
+
         let out = type_keys(&mut vdp, b"j 40000\r");
         assert_eq!(
             out,
             "j 40000\r\n(break control: N.....)\r\n(jumping to 0x040000)\r\n#\r\n(break control: ......)"
         );
         assert_eq!(cpu.borrow().cpu[Rw::Pc as usize], 0x04_0000);
+
         // Not stopped: nothing to step.
         assert_eq!(type_keys(&mut vdp, b"s\r"), "s\r\n#");
+
         type_keys(&mut vdp, b"b\r");
         let out = type_keys(&mut vdp, b"\r");
         assert!(
@@ -1468,19 +1593,23 @@ mod tests {
             "{out}"
         );
         assert!(out.ends_with("\r\n(step)\r\n#"), "{out}");
+
         assert_eq!(
             type_keys(&mut vdp, b"j 0\r"),
             "j 0\r\n(PC set to 0x000000)\r\n#"
         );
+
         // A command for MOS, typed while the eZ80 runs.
         let out = type_keys(&mut vdp, b"e cat\r");
         assert_eq!(
             out,
             "e cat\r\n(break control: ......)\r\n(break control: N.....)\r\n(command send to MOS)\r\n#"
         );
+
         let keys: Vec<u8> = vdp.hal().vdp_tx.chunks(6).map(|p| p[2]).collect();
         assert_eq!(keys, b"cat\r\n");
         assert_eq!(vdp.hal().vdp_tx[..6], [0x81, 4, b'c', 0, 0, 1]);
+
         assert_eq!(type_keys(&mut vdp, b"R\r"), "R");
         assert_eq!(cpu.borrow().resets, 1);
     }
@@ -1490,10 +1619,13 @@ mod tests {
         let cpu = ez80();
         let mut vdp = console_vdp(Some(cpu.clone()));
         type_keys(&mut vdp, b"\x1a");
+
         let out = type_keys(&mut vdp, b"i\r");
         assert!(out.ends_with("(break)\r\n#"), "{out}");
+
         let c = cpu.borrow();
         assert_eq!(c.cpu[Rw::Sp as usize], 0x0B_FFFF);
+
         // `di`, then the `ld a,n`s of the 32 `out`s (whose own
         // instructions never reach IS0: see PLATFORM-VDP-BUGS.md), then
         // the report's `ld a,r` and `ld a,i`.

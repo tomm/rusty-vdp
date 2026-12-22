@@ -7,6 +7,7 @@ use esp32_ulp::ps2;
 
 fn main() {
     let program = ps2::program([(33, 32), (26, 27)]).expect("RTC GPIOs");
+
     for port in 0..ps2::PORTS {
         let m = ps2::mailbox(port);
         print!(
@@ -15,6 +16,7 @@ fn main() {
         );
     }
     println!("{}", ps2::RX_RING_LEN);
+
     for w in program {
         println!("{w:08x}");
     }

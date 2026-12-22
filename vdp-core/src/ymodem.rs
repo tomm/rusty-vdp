@@ -75,15 +75,18 @@ impl Session {
         if self.files.len() == MAX_FILES || size > free as usize {
             return false;
         }
+
         let mut data = Vec::new();
         if data.try_reserve_exact(size).is_err() {
             return false;
         }
+
         self.files.push(File {
             name: name.to_vec(),
             size,
             data,
         });
+
         true
     }
 
@@ -150,6 +153,7 @@ impl Block {
             .position(|&b| b == 0)
             .unwrap_or(MAX_NAME_LENGTH);
         self.filename = self.data[start..start + name_len].to_vec();
+
         // The size follows the name's NUL (agon-vdp looks for it past
         // the end of the block, if it must).
         let after_name = start + name_len;
@@ -158,6 +162,7 @@ impl Block {
                 .iter()
                 .position(|&b| b == 0)
                 .unwrap_or(self.data.len() - after_name);
+
         let digits: Vec<u8> = self
             .data
             .get(nul + 1..)
@@ -168,6 +173,7 @@ impl Block {
             .take_while(|&&b| b != 0)
             .copied()
             .collect();
+
         self.file_size = parse_c_long(&digits) as u32 as usize;
     }
 }
@@ -186,10 +192,12 @@ fn parse_c_long(s: &[u8]) -> i32 {
         }
         _ => false,
     };
+
     let mut value: i64 = 0;
     for &b in rest.take_while(|b| b.is_ascii_digit()) {
         value = (value * 10 + i64::from(b - b'0')).min(1 << 32);
     }
+
     let value = if negative { -value } else { value };
     value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
@@ -271,6 +279,7 @@ impl<H: Hal> RustyVdp<H> {
                                 self.print_vdu("\r\nError allocating memory\r\n");
                                 aborted = true;
                             }
+
                             self.wipe_line();
                             self.print_vdu(&format!("{} - ", session.files.len()));
                             self.print_vdu_bytes(&block.filename.clone());
@@ -282,6 +291,7 @@ impl<H: Hal> RustyVdp<H> {
                             // A data block, padded past the end of the file.
                             let len = block.length - BLOCK_OVERHEAD;
                             offset += len;
+
                             let size = session.last_size();
                             let write_len = if offset > size {
                                 let excess = offset - size;
@@ -290,9 +300,11 @@ impl<H: Hal> RustyVdp<H> {
                             } else {
                                 len
                             };
+
                             session.add_data(&block.data[BLOCK_HEADER..BLOCK_HEADER + write_len]);
                             self.print_vdu(&format!("\r{offset}/{size}"));
                         }
+
                         block_number = block_number.wrapping_add(1);
                     } else {
                         self.hal.dbg_serial_write(&[NAK]);
@@ -314,14 +326,17 @@ impl<H: Hal> RustyVdp<H> {
                 }
                 _ => errors += 1,
             }
+
             if errors > MAX_ERRORS {
                 self.print_vdu("\r\nMax errors\r\n");
                 aborted = true;
             }
         }
+
         if aborted {
             self.hal.dbg_serial_write(&[CAN, CAN]);
         }
+
         self.write_files(&mut session);
         self.ymodem_close("\r\nDone\r\n");
         self.dbg_flush();
@@ -336,6 +351,7 @@ impl<H: Hal> RustyVdp<H> {
         self.hide_cursor();
         self.dbg_flush();
         self.send_keycode_byte(REQ_CRC, false);
+
         if !self.read_files(&mut session) {
             self.ymodem_close("File Error\r\n");
             return;
@@ -344,6 +360,7 @@ impl<H: Hal> RustyVdp<H> {
         self.print_vdu(&format!(
             "Waiting for receiver - VDP:{DBG_SERIAL_BAUD_RATE} 8N1 (YMODEM-1K)"
         ));
+
         loop {
             if self.dbg_read_byte(&mut rx, Duration::from_millis(100)) && rx == REQ_CRC {
                 break;
@@ -353,6 +370,7 @@ impl<H: Hal> RustyVdp<H> {
                 return;
             }
         }
+
         self.print_vdu("\r\nSending data\r\n\r\n");
 
         for (index, file) in session.files.iter().enumerate() {
@@ -399,6 +417,7 @@ impl<H: Hal> RustyVdp<H> {
                     (SOH, BLOCKSIZE_128)
                 };
                 let chunk = (filesize - offset).min(block_size);
+
                 let mut acked = false;
                 for _ in 0..MAX_RETRY {
                     self.send_block(
@@ -418,10 +437,12 @@ impl<H: Hal> RustyVdp<H> {
                         }
                     }
                 }
+
                 if !acked {
                     self.ymodem_close("\r\nMax retries\r\n");
                     return;
                 }
+
                 offset += chunk;
                 block_number = block_number.wrapping_add(1);
                 self.print_vdu(&format!("\r{offset}/{filesize}"));
@@ -446,6 +467,7 @@ impl<H: Hal> RustyVdp<H> {
             self.ymodem_close("\r\nMax retries\r\n");
             return;
         }
+
         let block0 = [0; BLOCKSIZE_128];
         for _ in 0..MAX_RETRY {
             self.send_block(SOH, 0, &block0, BLOCKSIZE_128);
@@ -495,6 +517,7 @@ impl<H: Hal> RustyVdp<H> {
             if left.is_zero() {
                 return;
             }
+
             self.hal.dbg_serial_read(left);
         }
     }
@@ -504,11 +527,13 @@ impl<H: Hal> RustyVdp<H> {
         let mut padded = vec![0x1A; block_size];
         let len = data.len().min(block_size);
         padded[..len].copy_from_slice(&data[..len]);
+
         let crc = block_crc(&padded);
         let mut block = Vec::with_capacity(block_size + BLOCK_OVERHEAD);
         block.extend_from_slice(&[header, block_number, 255 - block_number]);
         block.extend_from_slice(&padded);
         block.extend_from_slice(&crc.to_be_bytes());
+
         self.hal.dbg_serial_write(&block);
     }
 
@@ -526,18 +551,22 @@ impl<H: Hal> RustyVdp<H> {
             *aborted = true;
             return;
         }
+
         let mut input = 0;
         if !self.dbg_read_byte(&mut input, TIMEOUT) {
             block.timed_out = true;
             return;
         }
+
         block.length = 1;
         block.block_type = input;
+
         let block_size = match input {
             SOH => BLOCKSIZE_128,
             STX => BLOCKSIZE_1K,
             _ => return,
         };
+
         block.data[0] = input;
         for i in 1..block_size + BLOCK_OVERHEAD {
             if !self.dbg_read_byte(&mut input, TIMEOUT) {
@@ -545,6 +574,7 @@ impl<H: Hal> RustyVdp<H> {
                 block.end_of_batch = block.is_end_of_batch();
                 return;
             }
+
             block.data[i] = input;
             block.length += 1;
         }
@@ -554,6 +584,7 @@ impl<H: Hal> RustyVdp<H> {
         block.block_number = block.data[SEQ_INDEX];
         block.correct_block_number = block.block_number == block_number
             && block.data[SEQ_COMP_INDEX] == 255 - block.block_number;
+
         block.parse_header();
         block.end_of_batch = block.is_end_of_batch();
     }
@@ -564,6 +595,7 @@ impl<H: Hal> RustyVdp<H> {
         for b in &mut bytes {
             *b = self.read_byte_b();
         }
+
         u32::from_le_bytes(bytes)
     }
 
@@ -588,9 +620,11 @@ impl<H: Hal> RustyVdp<H> {
             let name_len = self.read_mos_u32() as usize;
             let name: Vec<u8> = (0..name_len).map(|_| self.read_byte_b()).collect();
             let size = self.read_mos_u32() as usize;
+
             let base = name.rsplit(|&b| b == b'/').next().unwrap_or(&[]);
             let free = self.hal.free_psram();
             let added = session.add_file(base, size, free);
+
             let mut crc = Crc32::new();
             for _ in 0..size {
                 let b = self.read_byte_b();
@@ -599,6 +633,7 @@ impl<H: Hal> RustyVdp<H> {
                     session.add_data(&[b]);
                 }
             }
+
             let expected = self.read_mos_u32();
             // agon-vdp goes on without room for the file, and checks the
             // CRC of what it then holds, which fails: so does rusty-vdp.
@@ -609,6 +644,7 @@ impl<H: Hal> RustyVdp<H> {
                 return false;
             }
         }
+
         self.print_vdu("\r\n");
         true
     }
@@ -619,16 +655,19 @@ impl<H: Hal> RustyVdp<H> {
         if session.files.last().is_some_and(|f| f.data.len() != f.size) {
             session.files.pop();
         }
+
         let count = session.files.len();
         if count == 0 {
             return false;
         }
+
         self.wipe_line();
         let label = if count == 1 {
             "Writing file".to_string()
         } else {
             format!("Writing {count} files")
         };
+
         self.print_vdu(&format!("\n{label} - "));
 
         let total: usize = session.files.iter().map(|f| f.size).sum();
@@ -639,6 +678,7 @@ impl<H: Hal> RustyVdp<H> {
             for &b in &f.name {
                 self.send_keycode_byte(b, false);
             }
+
             self.send_mos_u32(f.size as u32);
             if !self.mos_status(b'1') {
                 self.print_vdu("\r\nError writing '");
@@ -653,12 +693,14 @@ impl<H: Hal> RustyVdp<H> {
                 for &b in chunk {
                     self.send_keycode_byte(b, false);
                 }
+
                 if !self.mos_status(b'2') {
                     self.print_vdu("\r\nError writing data to '");
                     self.print_vdu_bytes(&f.name);
                     self.print_vdu("'\r\n");
                     return false;
                 }
+
                 progress += chunk.len();
                 let percent = progress as f32 / total as f32 * 100.0;
                 self.print_vdu(&format!("\r{label} - {percent:3.0}%"));
@@ -666,6 +708,7 @@ impl<H: Hal> RustyVdp<H> {
 
             let mut crc = Crc32::new();
             f.data.iter().for_each(|&b| crc.add(b));
+
             self.send_keycode_byte(3, false);
             self.send_mos_u32(crc.calc());
             if !self.mos_status(b'V') {
@@ -674,10 +717,12 @@ impl<H: Hal> RustyVdp<H> {
                 self.print_vdu("\r\n");
                 return false;
             }
+
             self.send_keycode_byte(4, false);
             while self.read_byte_b() != b'S' {}
             while self.read_byte_b() != b'4' {}
         }
+
         true
     }
 }
@@ -702,8 +747,10 @@ mod tests {
     fn block(number: u8, data: &[u8], size: usize) -> Vec<u8> {
         let mut padded = data.to_vec();
         padded.resize(size, 0x1A);
+
         let header = if size == BLOCKSIZE_1K { STX } else { SOH };
         let crc = block_crc(&padded);
+
         [
             &[header, number, 255 - number][..],
             &padded,
@@ -759,22 +806,26 @@ mod tests {
                 self.state = SenderState::EotSent;
                 return vec![EOT];
             }
+
             let size = if rest > BLOCKSIZE_128 {
                 BLOCKSIZE_1K
             } else {
                 BLOCKSIZE_128
             };
+
             self.len = rest.min(size);
             let mut b = block(
                 self.number,
                 &data[self.offset..self.offset + self.len],
                 size,
             );
+
             self.state = SenderState::DataSent;
             if self.corrupt {
                 self.corrupt = false;
                 b[10] ^= 0xFF;
             }
+
             b
         }
     }
@@ -817,6 +868,7 @@ mod tests {
                     _ => {}
                 }
             }
+
             out
         }
     }
@@ -838,6 +890,7 @@ mod tests {
             if self.started {
                 return Vec::new();
             }
+
             self.started = true;
             vec![REQ_CRC]
         }
@@ -855,9 +908,11 @@ mod tests {
                     } else {
                         BLOCKSIZE_128
                     };
+
                     assert_eq!(data.len(), size + BLOCK_OVERHEAD);
                     assert_eq!(block_crc(&data[3..]), 0);
                     assert_eq!(data[1], 255 - data[2]);
+
                     let payload = &data[3..3 + size];
                     let mut files = self.files.borrow_mut();
                     if data[1] == 0 && files.last().is_none_or(|f| f.1.len() >= self.size) {
@@ -865,20 +920,25 @@ mod tests {
                             self.done = true;
                             return vec![ACK];
                         }
+
                         let name_len = payload.iter().position(|&b| b == 0).unwrap();
                         let rest = &payload[name_len + 1..];
                         let size_len = rest.iter().position(|&b| b == b' ').unwrap();
+
                         self.size = std::str::from_utf8(&rest[..size_len])
                             .unwrap()
                             .parse()
                             .unwrap();
+
                         files.push((payload[..name_len].to_vec(), Vec::new()));
                         return vec![ACK, REQ_CRC];
                     }
+
                     if self.nak {
                         self.nak = false;
                         return vec![NAK];
                     }
+
                     files.last_mut().unwrap().1.extend_from_slice(payload);
                     vec![ACK]
                 }
@@ -891,6 +951,7 @@ mod tests {
     fn sent_to_mos(vdp: &mut RustyVdp<TestHal>) -> Vec<u8> {
         let tx = &vdp.hal().vdp_tx;
         assert!(tx.len().is_multiple_of(4), "{tx:?}");
+
         tx.chunks(4)
             .map(|p| {
                 assert_eq!((p[0], p[1], p[3]), (0x81, 2, 0));
@@ -903,23 +964,27 @@ mod tests {
     fn mos_receive(files: &Files) -> (Vec<u8>, Vec<u8>) {
         let mut sent = vec![REQ_CRC];
         let mut answers = Vec::new();
+
         for (name, data) in files {
             sent.push(1);
             sent.extend((name.len() as u32).to_le_bytes());
             sent.extend(name);
             sent.extend((data.len() as u32).to_le_bytes());
             answers.extend(b"S1");
+
             for chunk in data.chunks(MOS_BLOCK) {
                 sent.push(2);
                 sent.extend((chunk.len() as u32).to_le_bytes());
                 sent.extend(chunk);
                 answers.extend(b"S2");
             }
+
             sent.push(3);
             sent.extend(crc32(data).to_le_bytes());
             sent.push(4);
             answers.extend(b"SVS4");
         }
+
         sent.push(0);
         (sent, answers)
     }
@@ -935,6 +1000,7 @@ mod tests {
             out.extend(data);
             out.extend(crc32(data).to_le_bytes());
         }
+
         out.extend(0u32.to_le_bytes());
         out
     }
@@ -945,6 +1011,7 @@ mod tests {
         hal.vdp_tx.clear();
         hal.dbg_serial.clear();
         hal.dbg_peer = Some(Box::new(peer));
+
         vdp
     }
 
@@ -967,14 +1034,18 @@ mod tests {
         let mut sender = Sender::new(files.clone());
         sender.corrupt = true;
         let mut vdp = vdp_with_peer(sender);
+
         let (expected, answers) = mos_receive(&files);
         vdp.hal().vdp_rx_later.extend(answers);
+
         vdp.write_vdu(&[23, 28, 1]);
         assert_eq!(sent_to_mos(&mut vdp), expected);
+
         // A NAK for the corrupted block, and no cancel.
         let dbg = &vdp.hal().dbg_serial;
         assert_eq!(dbg.iter().filter(|&&b| b == NAK).count(), 1);
         assert!(!dbg.contains(&CAN));
+
         let screen = screen(&mut vdp);
         assert!(screen.contains("1 - big.bin"), "{screen}");
         assert!(screen.contains("3 - small.txt"), "{screen}");
@@ -987,9 +1058,11 @@ mod tests {
         let mut sender = Sender::new(test_files());
         sender.cancel = true;
         let mut vdp = vdp_with_peer(sender);
+
         vdp.write_vdu(&[23, 28, 1]);
         assert_eq!(sent_to_mos(&mut vdp), [REQ_CRC, 0]);
         assert!(vdp.hal().dbg_serial.ends_with(&[CAN, CAN]));
+
         let screen = screen(&mut vdp);
         assert!(screen.contains("Remote abort"), "{screen}");
     }
@@ -997,9 +1070,11 @@ mod tests {
     #[test]
     fn receive_aborted_by_escape() {
         let mut vdp = vdp_with_peer(Sender::new(Vec::new()));
+
         // The sender says nothing more: no files.
         vdp.hal().dbg_peer = None;
         vdp.hal().keys.push_back(KeyEvent::down(0x76));
+
         vdp.write_vdu(&[23, 28, 1]);
         assert_eq!(sent_to_mos(&mut vdp), [REQ_CRC, 0]);
         assert_eq!(vdp.hal().dbg_serial, [REQ_CRC, REQ_CRC, CAN, CAN]);
@@ -1014,12 +1089,15 @@ mod tests {
             files: received.clone(),
             ..Receiver::default()
         };
+
         let mut vdp = vdp_with_peer(receiver);
         vdp.hal().vdp_rx.extend([23, 28, 2]);
         vdp.hal().vdp_rx.extend(mos_send(&files));
         vdp.process_next();
+
         assert_eq!(sent_to_mos(&mut vdp), [REQ_CRC, 0]);
         assert_eq!(*received.borrow(), files);
+
         let screen = screen(&mut vdp);
         assert!(screen.contains("Sending data"), "{screen}");
         assert!(screen.contains("2 - empty"), "{screen}");
@@ -1031,10 +1109,13 @@ mod tests {
         let mut vdp = vdp_with_peer(Receiver::default());
         let mut input = mos_send(&vec![(b"f".to_vec(), b"abc".to_vec())]);
         input[13] ^= 1; // The CRC.
+
         vdp.hal().vdp_rx.extend([23, 28, 2].iter().chain(&input));
         vdp.process_next();
+
         assert_eq!(sent_to_mos(&mut vdp), [REQ_CRC, 0]);
         assert!(vdp.hal().dbg_serial.is_empty());
+
         let screen = screen(&mut vdp);
         assert!(screen.contains("CRC32 error - f"), "{screen}");
         assert!(screen.contains("File Error"), "{screen}");

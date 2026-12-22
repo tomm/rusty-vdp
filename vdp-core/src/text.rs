@@ -63,6 +63,7 @@ impl Rect {
             self.x2.min(other.x2),
             self.y2.min(other.y2),
         );
+
         (r.x1 <= r.x2 && r.y1 <= r.y2).then_some(r)
     }
 }
@@ -75,24 +76,30 @@ impl CursorBehaviour {
     pub fn scroll_protect(self) -> bool {
         self.0 & 0x01 != 0
     }
+
     /// The cursor moves right to left.
     pub fn invert_horizontal(self) -> bool {
         self.0 & 0x02 != 0
     }
+
     /// The cursor moves bottom to top.
     pub fn invert_vertical(self) -> bool {
         self.0 & 0x04 != 0
     }
+
     /// The cursor moves down (or up) columns, rather than along rows.
     pub fn flip_xy(self) -> bool {
         self.0 & 0x08 != 0
     }
+
     pub fn y_wrap(self) -> bool {
         self.0 & 0x10 != 0
     }
+
     pub fn x_hold(self) -> bool {
         self.0 & 0x20 != 0
     }
+
     /// With the graphics cursor: no wrapping or automatic newlines.
     pub fn gr_no_special_actions(self) -> bool {
         self.0 & 0x40 != 0
@@ -270,16 +277,19 @@ impl TextContext {
     /// along rows, top to bottom.
     fn normalised_cursor(&self) -> (i32, i32) {
         let (b, v, (cx, cy)) = (self.behaviour, self.viewport, self.cursor);
+
         let x = if b.invert_horizontal() {
             v.x2 - cx
         } else {
             cx - v.x1
         };
+
         let y = if b.invert_vertical() {
             v.y2 - cy
         } else {
             cy - v.y1
         };
+
         if b.flip_xy() { (y, x) } else { (x, y) }
     }
 
@@ -455,16 +465,19 @@ impl TextContext {
         let (b, v) = (self.behaviour, self.viewport);
         let (col, row) = if b.flip_xy() { (y, x) } else { (x, y) };
         let (col, row) = (i32::from(col), i32::from(row));
+
         let x_pos = if b.invert_horizontal() {
             v.x2 + 1 - (col + 1) * fw - self.x_adjustment()
         } else {
             v.x1 + col * fw
         };
+
         let y_pos = if b.invert_vertical() {
             v.y2 + 1 - (row + 1) * fh - self.y_adjustment()
         } else {
             v.y1 + row * fh
         };
+
         if v.x1 <= x_pos
             && x_pos < v.x2 - self.x_adjustment()
             && v.y1 <= y_pos
@@ -491,6 +504,7 @@ impl TextContext {
             (i32::from(right) + 1) * fw - 1,
             (i32::from(bottom) + 1) * fh - 1,
         );
+
         self.set_viewport(screen, r)
     }
 
@@ -500,6 +514,7 @@ impl TextContext {
     pub fn set_viewport(&mut self, screen: Rect, mut r: Rect) -> bool {
         r.x2 = r.x2.min(screen.x2);
         r.y2 = r.y2.min(screen.y2);
+
         if r.x2 > r.x1 && r.y2 > r.y1 {
             self.viewport = r;
             self.ensure_cursor_in_viewport();
@@ -532,6 +547,7 @@ impl TextContext {
         if w <= 0 || h <= 0 {
             return None;
         }
+
         let x = self.cursor.0.max(0).min(screen.x2 - (fw - 1)) + i32::from(self.cursor_h_start);
         let y = self.cursor.1.max(0).min(screen.y2 - (fh - 1)) + i32::from(self.cursor_v_start);
         Some(Rect::new(x, y, x + w - 1, y + h - 1))
@@ -546,6 +562,7 @@ impl TextContext {
             if b.invert_horizontal() { -1 } else { 1 },
             if b.invert_vertical() { -1 } else { 1 },
         );
+
         match direction {
             0 => Some((1, 0)),
             1 => Some((-1, 0)),
@@ -577,6 +594,7 @@ impl TextContext {
         if mode > PAGED_TEMP_ENABLED {
             return;
         }
+
         self.paged_mode = mode;
         self.reset_paged_mode_count();
     }
@@ -690,6 +708,7 @@ impl<H: Hal> RustyVdp<H> {
     pub(crate) fn draw_glyph(&mut self, x: i32, y: i32, glyph: &[u8]) {
         self.hide_sprites();
         let (fw, fh) = self.text.font_size();
+
         // Options a suspended terminal left in FabGL's state, which
         // agon-vdp draws text with (PLATFORM-VDP-BUGS.md).
         let canvas = self.fabgl_canvas;
@@ -697,6 +716,7 @@ impl<H: Hal> RustyVdp<H> {
             let Some(clip) = self.text.viewport.intersect(&self.screen_rect()) else {
                 return;
             };
+
             let g = crate::terminal::GlyphDraw {
                 x,
                 y,
@@ -708,21 +728,26 @@ impl<H: Hal> RustyVdp<H> {
                 swap: canvas.swap,
                 clip: (clip.x1, clip.y1, clip.x2, clip.y2),
             };
+
             crate::terminal::draw_glyph(self, &g, |i| glyph.get(i).copied().unwrap_or(0));
             return;
         }
+
         let row_bytes = (fw as usize).div_ceil(8);
         let cell = Rect::new(x, y, x + fw - 1, y + fh - 1);
+
         let Some(vis) = cell
             .intersect(&self.text.viewport)
             .and_then(|r| r.intersect(&self.screen_rect()))
         else {
             return;
         };
+
         let (fg, bg) = (
             self.palette.pixel(self.text.fg),
             self.palette.pixel(self.text.bg),
         );
+
         let mut span = [0u8; 256];
         let n = vis.width() as usize;
         for py in vis.y1..=vis.y2 {
@@ -735,6 +760,7 @@ impl<H: Hal> RustyVdp<H> {
                     bg
                 };
             }
+
             self.hal
                 .video_write_span(vis.x1 as u16, py as u16, &span[..n]);
         }
@@ -747,12 +773,15 @@ impl<H: Hal> RustyVdp<H> {
         let Some(r) = region.intersect(&self.screen_rect()) else {
             return;
         };
+
         let bg = self.text.bg;
         let (w, h) = (r.width(), r.height());
+
         if dx.abs() >= w || dy.abs() >= h {
             self.fill_clipped(r, r, bg);
             return;
         }
+
         let (sx, dxp) = if dx >= 0 {
             (r.x1, r.x1 + dx)
         } else {
@@ -763,6 +792,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             (r.y1 - dy, r.y1)
         };
+
         let (cw, ch) = (w - dx.abs(), h - dy.abs());
         let screen_w = self.mode.info.width;
         if dx == 0 && w == i32::from(screen_w) {
@@ -775,11 +805,13 @@ impl<H: Hal> RustyVdp<H> {
                 sx as u16, sy as u16, cw as u16, ch as u16, dxp as u16, dyp as u16,
             );
         }
+
         if dy > 0 {
             self.fill_clipped(Rect::new(r.x1, r.y1, r.x2, r.y1 + dy - 1), r, bg);
         } else if dy < 0 {
             self.fill_clipped(Rect::new(r.x1, r.y2 + dy + 1, r.x2, r.y2), r, bg);
         }
+
         if dx > 0 {
             self.fill_clipped(Rect::new(r.x1, r.y1, r.x1 + dx - 1, r.y2), r, bg);
         } else if dx < 0 {
@@ -799,14 +831,18 @@ impl<H: Hal> RustyVdp<H> {
         let t = &mut self.text;
         let (cursor, viewport) = (t.graphics_cursor, t.graphics_viewport_active);
         let saved = (t.cursor, t.viewport);
+
         if cursor {
             let p1 = self.graphics.p1;
             t.cursor = (p1.0.into(), p1.1.into());
         }
+
         if viewport {
             t.viewport = t.graphics_viewport;
         }
+
         let r = f(self);
+
         let t = &mut self.text;
         if cursor {
             self.graphics.p1 = (t.cursor.0 as i16, t.cursor.1 as i16);
@@ -815,6 +851,7 @@ impl<H: Hal> RustyVdp<H> {
         if viewport {
             t.viewport = saved.1;
         }
+
         r
     }
 
@@ -825,6 +862,7 @@ impl<H: Hal> RustyVdp<H> {
         let Some((dx, dy)) = self.text.scroll_vector(direction) else {
             return;
         };
+
         if self.ttxt_mode {
             // The teletext window scrolls a character, whatever the region
             // and movement.
@@ -834,12 +872,14 @@ impl<H: Hal> RustyVdp<H> {
             }
             return;
         }
+
         let (fw, fh) = self.text.font_size();
         let m = match movement {
             0 if dx != 0 => fw,
             0 => fh,
             m => m,
         };
+
         self.scroll_region(region, dx * m, dy * m);
     }
 
@@ -849,9 +889,11 @@ impl<H: Hal> RustyVdp<H> {
         let t = &self.text;
         let (off_left, off_right) = (t.is_off_left(), t.is_off_right());
         let (off_top, off_bottom) = (t.is_off_top(), t.is_off_bottom());
+
         if !(off_left || off_right || off_top || off_bottom) {
             return false;
         }
+
         if !t.graphics_cursor && !t.behaviour.y_wrap() {
             let viewport = t.viewport;
             if off_top {
@@ -862,6 +904,7 @@ impl<H: Hal> RustyVdp<H> {
                 }
                 return false;
             }
+
             if off_bottom {
                 self.scroll_region_dir(viewport, 7, 0);
                 while self.text.is_off_bottom() {
@@ -870,10 +913,12 @@ impl<H: Hal> RustyVdp<H> {
                 return false;
             }
         }
+
         let t = &mut self.text;
         if t.graphics_cursor && t.behaviour.gr_no_special_actions() {
             return false;
         }
+
         if off_left {
             t.cursor_end_row();
         }
@@ -969,6 +1014,7 @@ impl<H: Hal> RustyVdp<H> {
         if self.text.is_off_right() {
             self.cursor_auto_newline();
         }
+
         let (x, y) = self.text.cursor;
         if self.ttxt_mode {
             // To the teletext page, at either cursor; the clipping
@@ -978,12 +1024,14 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             self.draw_char_at_cursor(c, x, y);
         }
+
         if !self.text.behaviour.x_hold() {
             self.cursor_right();
             if self.text.is_off_right() {
                 self.check_paged_mode();
             }
         }
+
         // While paused, the newline waits until output resumes.
         if self.processor_active()
             && (!self.text.behaviour.scroll_protect() || !self.text.is_on_bottom_row())
@@ -999,6 +1047,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             self.text.viewport
         };
+
         // agon-vdp's plotString: the colours (and plain paint options) of
         // the cursor's text, in FabGL's state.
         let c888 = |c: crate::video::Rgb222| c.to_rgb888();
@@ -1008,7 +1057,9 @@ impl<H: Hal> RustyVdp<H> {
             self.fabgl_canvas.pen = c888(self.text.fg);
             self.fabgl_canvas.brush = c888(self.text.bg);
         }
+
         self.fabgl_canvas.swap = false;
+
         if self.draw_char_bitmap(c, x, y) {
             // Drawn as a bitmap (VDU 23, 0, &92).
         } else {
@@ -1027,9 +1078,11 @@ impl<H: Hal> RustyVdp<H> {
     fn draw_glyph_transparent(&mut self, x: i32, y: i32, glyph: &[u8]) {
         let (colour, paint) = (self.text.gfg, self.graphics.fg_paint);
         let pen = self.pen(colour, paint, self.text.graphics_viewport);
+
         let (fw, fh) = self.text.font_size();
         let row_bytes = (fw as usize).div_ceil(8);
         let set = |row: &[u8], col: i32| row[col as usize / 8] & (0x80 >> (col % 8)) != 0;
+
         for r in 0..fh {
             let row = &glyph[r as usize * row_bytes..];
             let py = y + r;
@@ -1039,10 +1092,12 @@ impl<H: Hal> RustyVdp<H> {
                     col += 1;
                     continue;
                 }
+
                 let start = col;
                 while col < fw && set(row, col) {
                     col += 1;
                 }
+
                 self.paint_span(py, x + start, x + col - 1, pen);
             }
         }
@@ -1054,14 +1109,17 @@ impl<H: Hal> RustyVdp<H> {
     /// mode, clipped to the graphics viewport.
     pub(crate) fn plot_backspace(&mut self) {
         self.cursor_left();
+
         let (x, y) = self.text.cursor;
         if self.ttxt_mode {
             let (bg, viewport) = (self.text.bg, self.text.viewport);
             self.with_teletext(bg, viewport, |t| t.draw_char(x, y, b' '));
             return;
         }
+
         let (fw, fh) = self.text.font_size();
         let cell = Rect::new(x, y, x + fw - 1, y + fh - 1);
+
         let t = &self.text;
         if t.graphics_cursor {
             let pen = self.pen(t.gbg, self.graphics.fg_paint, t.graphics_viewport);
@@ -1078,16 +1136,20 @@ impl<H: Hal> RustyVdp<H> {
     pub fn cls(&mut self) {
         // agon-vdp takes all sprites off the screen for good.
         self.activate_sprites(0);
+
         let (viewport, bg) = (self.text.viewport, self.text.bg);
         self.text.clip = viewport;
+
         if self.ttxt_mode {
             // The teletext window, which VDU 28 set as the text viewport.
             self.with_teletext(bg, viewport, Teletext::cls);
         } else {
             self.fill_clipped(viewport, viewport, bg);
         }
+
         self.fabgl_canvas.brush = bg.to_rgb888();
         self.fabgl_canvas.swap = false;
+
         self.with_active_cursor(|v| {
             v.text.cursor_home();
             let mode = v.text.paged_mode;
@@ -1099,12 +1161,14 @@ impl<H: Hal> RustyVdp<H> {
     pub(crate) fn clg(&mut self) {
         let (viewport, bg) = (self.text.graphics_viewport, self.text.gbg);
         self.text.clip = viewport;
+
         if self.ttxt_mode {
             // agon-vdp clears the teletext window, as CLS.
             self.with_teletext(bg, viewport, Teletext::cls);
         } else {
             self.fill_clipped(viewport, viewport, bg);
         }
+
         // The graphics cursor goes to 0,0, as on the BBC Micro.
         self.graphics.push_point(0, 0);
     }
@@ -1115,8 +1179,10 @@ impl<H: Hal> RustyVdp<H> {
         if self.ttxt_mode {
             return;
         }
+
         let index = colour % self.palette.colours();
         let c = self.logical_colour(index);
+
         match colour {
             0..64 => {
                 self.text.fg_index = index;
@@ -1138,13 +1204,16 @@ impl<H: Hal> RustyVdp<H> {
         if mode > 7 || self.ttxt_mode {
             return;
         }
+
         let index = colour % self.palette.colours();
         let c = self.logical_colour(index);
+
         match colour {
             0..64 => (self.text.gfg_index, self.text.gfg) = (index, c),
             128..192 => (self.text.gbg_index, self.text.gbg) = (index, c),
             _ => graphics_log!(self, "vdu_gcol: invalid colour {}\n\r", colour),
         }
+
         if colour < 128 {
             self.graphics.fg_paint = mode;
         } else {
@@ -1181,10 +1250,12 @@ impl<H: Hal> RustyVdp<H> {
                 self.with_teletext(bg, viewport, Teletext::flash);
             }
         }
+
         let t = &self.text;
         let visible = t.cursor_enabled
             && !t.graphics_cursor
             && (self.cursor_flash.phase_on || !t.cursor_flashing);
+
         // XOR turns background pixels into foreground ones and back.
         let xor = self.palette.pixel(t.fg) ^ self.palette.pixel(t.bg);
         let want = if visible {
@@ -1192,6 +1263,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             None
         };
+
         if want != self.cursor_flash.drawn {
             self.hide_cursor();
             if let Some((r, colour)) = want {
@@ -1208,6 +1280,7 @@ impl<H: Hal> RustyVdp<H> {
         if !t.cursor_flashing || !(t.cursor_enabled || self.ttxt_mode) {
             return None;
         }
+
         Some((self.cursor_flash.since + t.cursor_flash_rate).saturating_duration_since(now))
     }
 

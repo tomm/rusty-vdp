@@ -76,12 +76,14 @@ impl Sample {
         let Some(block) = self.blocks.get(cursor.block) else {
             return 0;
         };
+
         let value = block.get(cursor.index).unwrap_or(0);
         cursor.index += 1;
         if cursor.index >= block.len() {
             cursor.index = 0;
             cursor.block += 1;
         }
+
         if self.format == FORMAT_UNSIGNED {
             value.wrapping_sub(128) as i8
         } else {
@@ -102,12 +104,14 @@ impl Sample {
         } else {
             0
         };
+
         let mut index = position as usize;
         let mut block = 0;
         while block < self.blocks.len() && index >= self.blocks[block].len() {
             index -= self.blocks[block].len();
             block += 1;
         }
+
         *cursor = SampleCursor { block, index };
         count
     }
@@ -144,9 +148,11 @@ mod tests {
         let mut c = SampleCursor::default();
         assert_eq!(s.seek(3, &mut c), 2);
         assert_eq!(s.read(&mut c), 4);
+
         s.set_repeat_start(1);
         s.set_repeat_length(2);
         assert_eq!(s.seek(1, &mut c), 2);
+
         s.set_repeat_length(0);
         assert_eq!(s.seek(1, &mut c), 0);
     }

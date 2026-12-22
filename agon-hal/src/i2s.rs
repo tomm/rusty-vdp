@@ -22,6 +22,7 @@ pub const SAMPLE_RATE_CONF: u32 = 0x00b0;
 
 // INT_*
 pub const OUT_EOF_INT: u32 = 1 << 12;
+
 // CONF
 pub const TX_RESET: u32 = 1 << 0;
 pub const TX_FIFO_RESET: u32 = 1 << 2;
@@ -32,31 +33,39 @@ pub const TX_MSB_SHIFT: u32 = 1 << 10;
 pub const TX_SHORT_SYNC: u32 = 1 << 12;
 pub const TX_MONO: u32 = 1 << 14;
 pub const TX_MSB_RIGHT: u32 = 1 << 16;
+
 // LC_CONF
 pub const OUT_RST: u32 = 1 << 1;
 pub const AHBM_FIFO_RST: u32 = 1 << 2;
 pub const AHBM_RST: u32 = 1 << 3;
 pub const OUTDSCR_BURST_EN: u32 = 1 << 9;
 pub const OUT_DATA_BURST_EN: u32 = 1 << 11;
+
 // CONF2
 pub const LCD_TX_WRX2_EN: u32 = 1 << 1;
 pub const LCD_EN: u32 = 1 << 5;
+
 // SAMPLE_RATE_CONF
 pub const TX_BCK_DIV_NUM_S: u32 = 0;
 pub const TX_BITS_MOD_S: u32 = 12;
+
 // FIFO_CONF
 pub const TX_DATA_NUM_S: u32 = 6;
 pub const DSCR_EN: u32 = 1 << 12;
 pub const TX_FIFO_MOD_S: u32 = 13;
 pub const TX_FIFO_MOD_FORCE_EN: u32 = 1 << 19;
+
 // CONF1
 pub const TX_PCM_BYPASS: u32 = 1 << 3;
+
 // CONF_CHAN
 pub const TX_CHAN_MOD_S: u32 = 0;
+
 // OUT_LINK
 pub const OUTLINK_ADDR_M: u32 = 0xFFFFF;
 pub const OUTLINK_STOP: u32 = 1 << 28;
 pub const OUTLINK_START: u32 = 1 << 29;
+
 // CLKM_CONF
 pub const CLKM_DIV_NUM_S: u32 = 0;
 pub const CLKM_DIV_B_S: u32 = 8;

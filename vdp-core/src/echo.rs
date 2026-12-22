@@ -63,12 +63,14 @@ impl<H: Hal> RustyVdp<H> {
         if !self.echo.enabled || self.echo.buffer.is_empty() {
             return;
         }
+
         // agon-vdp sends packets of up to 65535 bytes with the length's
         // low byte only; rusty-vdp keeps to 255 (PLATFORM-VDP-BUGS.md).
         let size = match self.vdp_variable(VDPVAR_VDPP_BUFFERSIZE).unwrap_or(0) {
             0 => DEFAULT_PACKET_SIZE,
             n => usize::from(n).min(255),
         };
+
         let buffer = std::mem::take(&mut self.echo.buffer);
         for chunk in buffer.chunks(size) {
             self.call_callbacks(CALLBACK_SENDING_VDPP | u16::from(PACKET_ECHO));
@@ -84,6 +86,7 @@ impl<H: Hal> RustyVdp<H> {
         if enabled {
             return;
         }
+
         self.call_callbacks(CALLBACK_SENDING_VDPP | u16::from(PACKET_ECHO_END));
         let handle = self.vdp_variable(VDPVAR_ECHO).unwrap_or(0);
         if handle != 0 {
@@ -103,9 +106,11 @@ mod tests {
     fn send(vdp: &mut RustyVdp<TestHal>, bytes: &[u8]) -> Vec<u8> {
         vdp.hal().vdp_tx.clear();
         vdp.hal().vdp_rx.extend(bytes);
+
         while !vdp.hal().vdp_rx.is_empty() {
             vdp.process_next();
         }
+
         std::mem::take(&mut vdp.hal().vdp_tx)
     }
 
@@ -124,15 +129,18 @@ mod tests {
     fn echoes_each_command_when_the_next_starts() {
         let mut vdp = booted_vdp(&[]);
         assert!(send(&mut vdp, &set_var(VDPVAR_ECHO, 0x42)).is_empty());
+
         // Text, then a colour: each sent once the next command starts.
         assert!(send(&mut vdp, b"A").is_empty());
         assert_eq!(send(&mut vdp, &[17, 1]), echo_packet(b"A"));
         assert_eq!(send(&mut vdp, &[12]), echo_packet(&[17, 1]));
+
         // VDU 23, 0 is not echoed, and turning echo off ends it.
         let off = send(&mut vdp, &set_var(VDPVAR_ECHO, 0));
         let mut want = echo_packet(&[12]);
         want.extend([PACKET_ECHO_END | PACKET_FLAG, 1, 0x42]);
         assert_eq!(off, want);
+
         assert!(send(&mut vdp, b"B").is_empty());
         assert!(send(&mut vdp, b"C").is_empty());
     }
@@ -142,6 +150,7 @@ mod tests {
         let mut vdp = booted_vdp(&[]);
         send(&mut vdp, &set_var(VDPVAR_VDPP_BUFFERSIZE, 4));
         send(&mut vdp, &set_var(VDPVAR_ECHO, 1));
+
         // VDU 25, 4, x; y;: 6 bytes in packets of 4 and 2.
         send(&mut vdp, &[25, 4, 1, 0, 2, 0]);
         let mut want = echo_packet(&[25, 4, 1, 0]);
@@ -153,11 +162,14 @@ mod tests {
     fn sprites_and_vdp_control_are_not_echoed() {
         let mut vdp = booted_vdp(&[]);
         send(&mut vdp, &set_var(VDPVAR_ECHO, 1));
+
         // VDU 23, 27, 0, 0: select bitmap 0.
         send(&mut vdp, &[23, 27, 0, 0]);
+
         // VDU 23, 1, 0: cursor off, which is echoed.
         assert!(send(&mut vdp, &[23, 1, 0]).is_empty());
         assert_eq!(send(&mut vdp, &[7]), echo_packet(&[23, 1, 0]));
+
         // A general poll's own packet, and no echo.
         let poll = send(&mut vdp, &[23, 0, 0x80, 5]);
         assert_eq!(
@@ -167,6 +179,7 @@ mod tests {
                 .chain([0x80, 1, 5])
                 .collect::<Vec<_>>()
         );
+
         assert!(send(&mut vdp, &[7]).is_empty());
     }
 
@@ -175,9 +188,11 @@ mod tests {
         let mut vdp = booted_vdp(&[]);
         send(&mut vdp, &set_var(VDPVAR_ECHO, 0x1234));
         send(&mut vdp, b"x");
+
         let [il, ih] = VDPVAR_ECHO.to_le_bytes();
         let mut want = echo_packet(b"x");
         want.extend([PACKET_ECHO_END | PACKET_FLAG, 1, 0x34]);
+
         assert_eq!(send(&mut vdp, &[23, 0, 0xF9, il, ih]), want);
         assert_eq!(vdp.vdp_variable(VDPVAR_ECHO), None);
         assert!(send(&mut vdp, b"yz").is_empty());
@@ -187,6 +202,7 @@ mod tests {
     fn commands_run_from_buffers_are_echoed() {
         let mut vdp = booted_vdp(&[]);
         send(&mut vdp, &set_var(VDPVAR_ECHO, 1));
+
         // Write "HI" to buffer 1, then call it.
         send(&mut vdp, &[23, 0, 0xA0, 1, 0, 0, 2, 0, b'H', b'I']);
         assert!(send(&mut vdp, &[23, 0, 0xA0, 1, 0, 1]).is_empty());
@@ -197,11 +213,14 @@ mod tests {
     fn text_is_echoed_as_agon_vdp_gathers_it() {
         let mut vdp = booted_vdp(&[]);
         send(&mut vdp, &set_var(VDPVAR_ECHO, 1));
+
         // Up to 16 characters at once, as they have all arrived.
         let first = send(&mut vdp, b"ABCDEFGHIJKLMNOPQRS");
         assert_eq!(first, echo_packet(b"ABCDEFGHIJKLMNOP"));
+
         let window = send(&mut vdp, &[28, 0, 10, 4, 0]);
         assert!(window.starts_with(&echo_packet(b"QRS")));
+
         // No further than the end of a line, of 5 here; VDU 27's character
         // goes with them.
         let want = [
@@ -209,6 +228,7 @@ mod tests {
             echo_packet(b"ab\x1b\x01cd"),
         ]
         .concat();
+
         assert_eq!(send(&mut vdp, b"ab\x1b\x01cdefg"), want);
         assert_eq!(send(&mut vdp, &[7]), echo_packet(b"efg"));
     }

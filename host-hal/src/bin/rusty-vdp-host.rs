@@ -37,6 +37,7 @@ fn main() -> ExitCode {
 
     debug_log!(vdp, "rusty-vdp {} (host HAL)\r\n", VERSION);
     debug_log!(vdp, "DBGSerial OK\r\n");
+
     vdp.boot();
     let refresh_hz = vdp.mode().modeline.refresh_hz();
     thread::spawn(move || host_hal::serve(vdp, None));
@@ -46,9 +47,11 @@ fn main() -> ExitCode {
     // MOS: the general poll handshake.
     assert_eq!(MOS_BOOT[..4], GENERAL_POLL);
     send(&mos, &GENERAL_POLL);
+
     let gp = receive(&mos.vdp_serial_rx, 3);
     let mode = receive(&mos.vdp_serial_rx, 10);
     println!("MOS: received GP {gp:?}, mode {mode:?}");
+
     if gp == [0x80, 1, 1] && mode == [0x86, 8, 128, 2, 224, 1, 80, 60, 16, 0] {
         println!("MOS: handshake OK");
     } else {
@@ -59,6 +62,7 @@ fn main() -> ExitCode {
     // MOS: the rest of its boot.
     send(&mos, &MOS_BOOT[4..]);
     let replies = receive(&mos.vdp_serial_rx, MOS_BOOT_REPLIES.len() - 13);
+
     if replies == MOS_BOOT_REPLIES[13..] {
         println!("MOS: boot replies OK");
     } else {
@@ -73,18 +77,22 @@ fn main() -> ExitCode {
         String::new(),
         "/ *".to_string(),
     ];
+
     let mut shown = None;
     for _ in 0..30 {
         let Ok(frame) = mos.frame_rx.recv_timeout(MOS_TIMEOUT) else {
             break;
         };
+
         let rows = frame.text_rows([0, 0, 0]);
         let prompt = rows[3].strip_suffix('#').unwrap_or(&rows[3]);
+
         if rows[..3] == expected[..3] && prompt == expected[3] {
             shown = Some(rows);
             break;
         }
     }
+
     match shown {
         Some(rows) => {
             println!("video: screen text OK:");
@@ -108,6 +116,7 @@ fn main() -> ExitCode {
     }
     let measured = f64::from(TIMED_FRAMES) / start.elapsed().as_secs_f64();
     println!("video: {measured:.1} frames/s (modeline {refresh_hz:.2}Hz)");
+
     if (measured - refresh_hz).abs() > refresh_hz * 0.1 {
         println!("video: frame rate FAILED");
         ok = false;

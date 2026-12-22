@@ -58,6 +58,7 @@ impl<H: Hal> RustyVdp<H> {
         if self.text.graphics_cursor {
             return;
         }
+
         let t = &mut self.text;
         if t.paged_mode != crate::text::PAGED_DISABLED {
             t.paged_mode_count = t.paged_mode_count.wrapping_sub(1);
@@ -66,6 +67,7 @@ impl<H: Hal> RustyVdp<H> {
                 return;
             }
         }
+
         if self.ctrl_pressed() {
             if self.shift_pressed() {
                 self.set_processor_state(ProcessorState::CtrlShiftPaused);
@@ -91,6 +93,7 @@ impl<H: Hal> RustyVdp<H> {
                     self.text.reset_paged_mode_count();
                 }
             }
+
             current if current != state => {
                 self.processor_state = state;
                 let t = &self.text;
@@ -109,6 +112,7 @@ impl<H: Hal> RustyVdp<H> {
     pub(crate) fn process_paused(&mut self) {
         // Console mode's keys, as in `process_next`.
         while self.poll_console() {}
+
         if let Some(input) = self.pending_input.pop_front() {
             self.handle_user_input(input);
         } else {
@@ -120,16 +124,20 @@ impl<H: Hal> RustyVdp<H> {
             if let Some(t) = self.vsync_deadline(now) {
                 timeout = timeout.min(t);
             }
+
             if let ProcessorState::WaitingUntil(until) = self.processor_state {
                 timeout = timeout.min(until.saturating_duration_since(now));
             }
+
             if self.console_mode {
                 timeout = timeout.min(crate::CONSOLE_POLL);
             }
+
             if let Some(input) = self.hal.read_user_input(timeout) {
                 self.handle_user_input(input);
             }
         }
+
         let now = Instant::now();
         let resume = match self.processor_state {
             ProcessorState::Active => return,
@@ -137,6 +145,7 @@ impl<H: Hal> RustyVdp<H> {
             ProcessorState::PagedModePaused => self.shift_pressed(),
             ProcessorState::CtrlShiftPaused => !(self.shift_pressed() && self.ctrl_pressed()),
         };
+
         if resume {
             self.resume_output();
         } else if !matches!(self.processor_state, ProcessorState::WaitingUntil(_)) {
@@ -157,6 +166,7 @@ impl<H: Hal> RustyVdp<H> {
     /// starts again (agon-vdp's `checkForVSYNC`).
     pub(crate) fn idle(&mut self, now: Instant) {
         self.text.clear_temp_paged_mode();
+
         if !self.idle_reset_done && now >= self.last_input + self.frame_duration() * IDLE_FRAMES {
             self.idle_reset_done = true;
             self.with_active_cursor(|v| v.text.reset_paged_mode_count());

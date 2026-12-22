@@ -47,14 +47,17 @@ impl<H: Hal> RustyVdp<H> {
     /// VDU variable `var`'s value; `None` if there is no such variable.
     pub(crate) fn vdu_variable(&self, var: u16) -> Option<u16> {
         let colours = u16::from(self.palette.colours());
+
         if (VDU_VAR_PALETTE..=VDU_VAR_PALETTE_END).contains(&var) {
             let l = (var - VDU_VAR_PALETTE) & (colours - 1);
             return Some(self.palette.entry(l as u8).bits().into());
         }
+
         if (VDU_VAR_CHARMAPPING..=VDU_VAR_CHARMAPPING_END).contains(&var) {
             let id = self.graphics.char_bitmaps[usize::from(var - VDU_VAR_CHARMAPPING)];
             return (id != 65535).then_some(id);
         }
+
         let t = &self.text;
         let g = &self.graphics;
         let (fw, fh) = t.font_size();
@@ -62,10 +65,12 @@ impl<H: Hal> RustyVdp<H> {
             i32::from(self.mode.info.width),
             i32::from(self.mode.info.height),
         );
+
         let (tv, gv) = (t.viewport, t.graphics_viewport);
         let font_size = |f: Option<&crate::font::Font>| f.map_or((8, 8), |f| (f.width, f.height));
         let (gfw, gfh) = font_size(t.graphics_font.as_ref());
         let (tfw, tfh) = font_size(t.text_font.as_ref());
+
         let v: i32 = match var {
             1 => w / fw - 1,
             2 => h / fh - 1,
@@ -143,6 +148,7 @@ impl<H: Hal> RustyVdp<H> {
             }
             _ => return None,
         };
+
         // As agon-vdp, negative values as 16 bits.
         Some(v as u16)
     }
@@ -162,16 +168,19 @@ impl<H: Hal> RustyVdp<H> {
             }
             return;
         }
+
         if (VDU_VAR_CHARMAPPING..=VDU_VAR_CHARMAPPING_END).contains(&var) {
             self.map_char_to_bitmap((var - VDU_VAR_CHARMAPPING) as u8, value);
             return;
         }
+
         // Text windows from the variables, in characters.
         let text_window =
             |v: &Self| [0x84, 0x85, 0x86, 0x87].map(|var| v.vdu_variable(var).unwrap_or(0));
         let graphics_window = |v: &Self| {
             [0x80, 0x81, 0x82, 0x83].map(|var| i32::from(v.vdu_variable(var).unwrap_or(0)))
         };
+
         match var {
             0x17 => self.graphics.line.thickness = value as u8,
             0x18 | 0x19 | 0x11A | 0x11B => {
@@ -183,6 +192,7 @@ impl<H: Hal> RustyVdp<H> {
                     0x11A => c.0 = value.into(),
                     _ => c.1 = value.into(),
                 }
+
                 self.text.ensure_cursor_in_viewport();
             }
             0x20 => {
@@ -202,6 +212,7 @@ impl<H: Hal> RustyVdp<H> {
                 } else {
                     ProcessorState::WaitingUntil(Instant::now() + self.frame_duration() * frames)
                 };
+
                 self.set_processor_state(state);
             }
             0x56 => self.legacy_modes = value != 0,
@@ -232,6 +243,7 @@ impl<H: Hal> RustyVdp<H> {
                 r[usize::from(var - 0x80)] = value.into();
                 let [x1, y1, x2, y2] = r;
                 let screen = self.screen_rect();
+
                 if x1 >= 0 && y1 >= 0 && x2 <= screen.x2 && y2 <= screen.y2 && x2 >= x1 && y2 >= y1
                 {
                     self.text.graphics_viewport = Rect::new(x1, y1, x2, y2);
@@ -242,6 +254,7 @@ impl<H: Hal> RustyVdp<H> {
                 r[usize::from(var - 0x84)] = value;
                 let [l, b, rt, t] = r.map(|v| v as u8);
                 let screen = self.screen_rect();
+
                 self.text.set_viewport_chars(screen, l, b, rt, t);
             }
             0x88 => {
@@ -259,6 +272,7 @@ impl<H: Hal> RustyVdp<H> {
                 } else {
                     g.up1.1 = value as i16;
                 }
+
                 g.p1 = g.to_screen(g.up1.0, g.up1.1);
             }
             0x8C => self.graphics.p3.0 = value as i16,
@@ -295,6 +309,7 @@ impl<H: Hal> RustyVdp<H> {
                 } else {
                     (x, value as u8)
                 };
+
                 self.text.cursor_tab(x, y);
             }
             0x400 => self.graphics.current_bitmap = value,
@@ -339,6 +354,7 @@ mod tests {
         assert_eq!(get(&vdp, 0x100), Some(40));
         assert_eq!(get(&vdp, 0x101), Some(29));
         assert_eq!(get(&vdp, 4), None);
+
         // No character is mapped to a bitmap.
         assert_eq!(get(&vdp, 0x341), None);
     }
@@ -350,9 +366,11 @@ mod tests {
         set(&mut vdp, 0x19, 2);
         assert_eq!(vdp.text().cursor, (40, 16));
         assert_eq!((get(&vdp, 0x11A), get(&vdp, 0x11B)), (Some(40), Some(16)));
+
         // Off the screen: home.
         set(&mut vdp, 0x18, 50);
         assert_eq!(vdp.text().cursor, (0, 0));
+
         // Text window: left, bottom, right, top in characters.
         set(&mut vdp, 0x84, 2);
         set(&mut vdp, 0x87, 3);
@@ -363,10 +381,12 @@ mod tests {
             [2, 10, 20, 3]
         );
         assert_eq!(vdp.text().viewport, crate::text::Rect::new(16, 24, 167, 87));
+
         // TAB within it.
         set(&mut vdp, 0x118, 4);
         set(&mut vdp, 0x119, 1);
         assert_eq!(vdp.text().cursor, (48, 32));
+
         // As agon-vdp, the graphics window cannot be set this way unless
         // it is one pixel tall.
         set(&mut vdp, 0x80, 10);
@@ -379,9 +399,11 @@ mod tests {
         set(&mut vdp, 0x9B, 3);
         set(&mut vdp, 0x9C, 4);
         assert_eq!((vdp.text().fg_index, vdp.text().bg_index), (3, 4));
+
         set(&mut vdp, 0x97, 3);
         set(&mut vdp, 0x99, 5);
         assert_eq!((get(&vdp, 0x97), get(&vdp, 0x99)), (Some(3), Some(5)));
+
         // Palette: no "last colour" from this.
         set(&mut vdp, 0x201, 0x0C);
         assert_eq!(get(&vdp, 0x201), Some(0x0C));
@@ -389,18 +411,24 @@ mod tests {
             vdp.vdp_variable(crate::vdp_variables::VDPVAR_LAST_COLOUR_LOGICAL),
             None
         );
+
         // Logical coordinates (1280x1024 here).
         vdp.write_vdu(&[25, 4, 100, 0, 50, 0]);
         assert_eq!((get(&vdp, 0x8A), get(&vdp, 0x8B)), (Some(100), Some(50)));
         assert_eq!((get(&vdp, 0x90), get(&vdp, 0x91)), (Some(25), Some(228)));
+
         set(&mut vdp, 0x8A, 200);
         assert_eq!(get(&vdp, 0x90), Some(50));
+
         set(&mut vdp, 0x90, 100);
         assert_eq!(get(&vdp, 0x8A), Some(400));
+
         set(&mut vdp, 0x17, 3);
         assert_eq!(get(&vdp, 0x17), Some(3));
+
         set(&mut vdp, 0xF3, 0xAA55);
         assert_eq!(get(&vdp, 0xF3), Some(0xAA55));
+
         set(&mut vdp, 0xF2, 0);
         assert_eq!((get(&vdp, 0xF2), get(&vdp, 0xF3)), (Some(8), Some(0xAAAA)));
     }
@@ -412,8 +440,10 @@ mod tests {
         set(&mut vdp, 0x20, 7);
         assert!(get(&vdp, 0x21) == Some(3));
         assert!(get(&vdp, 0x20).unwrap() >= 7);
+
         set(&mut vdp, 0x23, 10);
         assert!((9..=10).contains(&get(&vdp, 0x23).unwrap()));
+
         set(&mut vdp, 0x23, 0);
         assert_eq!(get(&vdp, 0x23), Some(0));
     }

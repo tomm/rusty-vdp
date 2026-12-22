@@ -126,6 +126,7 @@ impl ModeInfo {
     pub fn to_packet(self) -> [u8; 8] {
         let [wl, wh] = self.width.to_le_bytes();
         let [hl, hh] = self.height.to_le_bytes();
+
         [
             wl,
             wh,

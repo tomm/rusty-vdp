@@ -57,20 +57,24 @@ fn wait_for_screen(mos: &HostHALConnector, rows: &[&str]) {
     while Instant::now() < deadline {
         let frame = mos.frame_rx.recv_timeout(TIMEOUT).expect("frame");
         let mut text = frame.text_rows([0, 0, 0]);
+
         // The cursor may be showing.
         for row in &mut text {
             if let Some(r) = row.strip_suffix('#') {
                 *row = r.to_string();
             }
         }
+
         if text.len() >= rows.len()
             && text[..rows.len()] == *rows
             && text[rows.len()..].iter().all(|r| r.is_empty())
         {
             return;
         }
+
         last = text;
     }
+
     panic!("screen never showed {rows:?}; last frame:\n{last:#?}");
 }
 
@@ -91,6 +95,7 @@ fn reset_starts_again_from_power_on() {
     let banner = boot_banner();
     let banner = banner.trim_end();
     handshake(&mos);
+
     // Mode 1, with text, then back to a fresh mode 0's screen (the
     // handshake's mode information) on reset.
     send(&mos, &[22, 1]);
@@ -99,6 +104,7 @@ fn reset_starts_again_from_power_on() {
 
     reset(&mos);
     wait_for_screen(&mos, &[banner]);
+
     // MOS's handshake again, answered with mode 0's information.
     handshake(&mos);
     assert_quiet(&mos);
@@ -110,8 +116,10 @@ fn reset_boots_again_in_the_mode_run_was_given() {
     // 40x30 characters, 64 colours.
     const GP_REPLY_MODE_8: [u8; 13] = [0x80, 1, 1, 0x86, 8, 64, 1, 240, 0, 40, 30, 64, 8];
     let mos = start_vdp_in(Some(8));
+
     send(&mos, &GENERAL_POLL);
     assert_eq!(receive(&mos.vdp_serial_rx, 13), GP_REPLY_MODE_8);
+
     // In another mode when reset, and booted in mode 8 again.
     send(&mos, &[22, 1]);
     reset(&mos);
@@ -124,9 +132,11 @@ fn reset_boots_again_in_the_mode_run_was_given() {
 fn reset_abandons_a_command_half_read() {
     let mos = start_vdp();
     handshake(&mos);
+
     // VDU 17 waits for its colour.
     send(&mos, &[17]);
     reset(&mos);
+
     // The new VDP does not take the poll as VDU 17's colour.
     handshake(&mos);
     assert_quiet(&mos);
@@ -136,14 +146,17 @@ fn reset_abandons_a_command_half_read() {
 fn reset_stops_a_buffer_jumping_back_forever() {
     let mos = start_vdp();
     handshake(&mos);
+
     // Buffer 1: jump to buffer 1, itself; then call it.
     let jump = [23, 0, 0xA0, 1, 0, 7];
     send(&mos, &[23, 0, 0xA0, 1, 0, 0, jump.len() as u8, 0]);
     send(&mos, &jump);
     send(&mos, &[23, 0, 0xA0, 1, 0, 1]);
+
     // Stuck: a poll is not answered.
     send(&mos, &[23, 0, 0x80, 7]);
     assert_quiet(&mos);
+
     reset(&mos);
     handshake(&mos);
     assert_quiet(&mos);
@@ -153,15 +166,18 @@ fn reset_stops_a_buffer_jumping_back_forever() {
 fn input_sent_before_the_reset_is_discarded() {
     let mos = start_vdp();
     handshake(&mos);
+
     // Busy in a buffer jumping back forever, so nothing more is read.
     let jump = [23, 0, 0xA0, 1, 0, 7];
     send(&mos, &[23, 0, 0xA0, 1, 0, 0, jump.len() as u8, 0]);
     send(&mos, &jump);
     send(&mos, &[23, 0, 0xA0, 1, 0, 1]);
     thread::sleep(Duration::from_millis(100));
+
     // The start of a command, that would swallow the poll below.
     send(&mos, &[23, 0]);
     thread::sleep(Duration::from_millis(100));
+
     reset(&mos);
     handshake(&mos);
     assert_quiet(&mos);

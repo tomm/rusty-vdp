@@ -92,6 +92,7 @@ impl GraphicsContext {
             char_bitmaps: [crate::buffers::ALL_BUFFERS; 256],
             bitmap_transform: crate::buffers::ALL_BUFFERS,
         };
+
         g.reset(width, height);
         g
     }
@@ -104,6 +105,7 @@ impl GraphicsContext {
         self.height = height as i16;
         self.scale_x = LOGICAL_WIDTH / f64::from(width);
         self.scale_y = LOGICAL_HEIGHT / f64::from(height);
+
         // Where agon-vdp's mode change leaves it: logical coordinates put
         // the origin on the bottom row.
         self.origin = (
@@ -114,10 +116,12 @@ impl GraphicsContext {
                 0
             },
         );
+
         self.u_origin = (0, 0);
         (self.fg_paint, self.bg_paint) = (PAINT_SET, PAINT_SET);
         self.line.reset();
         self.set_origin(0, 0);
+
         for _ in 0..3 {
             self.push_point(0, 0);
         }
@@ -151,6 +155,7 @@ impl GraphicsContext {
     /// A point in the current coordinate system, in screen pixels.
     pub fn to_screen(&self, x: i16, y: i16) -> Point {
         let p = self.scale(x, y);
+
         (
             self.origin.0.wrapping_add(p.0),
             self.origin.1.wrapping_add(p.1),
@@ -177,14 +182,17 @@ impl GraphicsContext {
         if self.logical_coords {
             new.1 = (self.height - 1).wrapping_add(new.1);
         }
+
         let delta = self.inv_scale((
             new.0.wrapping_sub(self.origin.0),
             new.1.wrapping_sub(self.origin.1),
         ));
+
         self.up1 = (
             self.up1.0.wrapping_sub(delta.0),
             self.up1.1.wrapping_sub(delta.1),
         );
+
         self.u_origin = (x, y);
         self.origin = new;
     }
@@ -194,10 +202,13 @@ impl GraphicsContext {
         if on == self.logical_coords {
             return;
         }
+
         self.origin.1 = self.height - self.origin.1 - 1;
         self.logical_coords = on;
+
         let (sx, sy) = (self.scale_x, self.scale_y);
         let (ux, uy) = (f64::from(self.up1.0), f64::from(self.up1.1));
+
         if on {
             self.up1 = (coord(ux * sx), coord(LOGICAL_HEIGHT - uy * sy));
             self.u_origin = (
@@ -237,6 +248,7 @@ impl GraphicsContext {
         } else {
             p
         };
+
         self.push_point(c.0, c.1);
     }
 
@@ -257,6 +269,7 @@ impl<H: Hal> RustyVdp<H> {
             3 => (self.text.gbg, g.bg_paint),
             _ => (self.text.gfg, g.fg_paint),
         };
+
         self.pen(colour, paint, self.text.graphics_viewport)
     }
 
@@ -264,23 +277,28 @@ impl<H: Hal> RustyVdp<H> {
     pub(crate) fn plot(&mut self, x: i16, y: i16, command: u8) {
         let mode = command & 0x07;
         let operation = command & 0xf8;
+
         let g = &mut self.graphics;
         if mode < 4 {
             g.push_point_relative(x, y);
         } else {
             g.push_point(x, y);
         }
+
         let last = g.last_plot;
         if last & 0xf8 == 0xd8 && last & 0xfb != command & 0xfb {
             // A path being drawn ends when a different command comes.
             self.fill_path(last & 0x03);
         }
+
         // Every PLOT clips to the graphics viewport from now on.
         self.text.clip = self.text.graphics_viewport;
+
         let mut pending = false;
         if mode & 0x03 != 0 {
             pending = self.plot_operation(operation, mode);
         }
+
         self.graphics.last_plot = command;
         if pending && self.peek_byte_t(FAST_COMMS_TIMEOUT) != Some(0x19) {
             // A path ends unless another PLOT follows straight away.
@@ -295,6 +313,7 @@ impl<H: Hal> RustyVdp<H> {
         let point = |p: Point| (i32::from(p.0), i32::from(p.1));
         let (p1, p2, p3) = (point(g.p1), point(g.p2), point(g.p3));
         let pen = self.plot_pen(mode);
+
         match operation {
             0x00..=0x38 => {
                 let omit_first = operation & 0x20 != 0;
@@ -319,6 +338,7 @@ impl<H: Hal> RustyVdp<H> {
                     0x68 => (self.text.gfg, true, true),
                     _ => (self.text.gfg, false, false),
                 };
+
                 let pixel = self.palette.pixel(colour);
                 let end = self.fill_row_scan(p1, pixel, until, left, pen);
                 let end = (end.0 as i16, end.1 as i16);
@@ -332,6 +352,7 @@ impl<H: Hal> RustyVdp<H> {
                 } else {
                     (self.text.gfg, true)
                 };
+
                 let pixel = self.palette.pixel(colour);
                 self.flood_fill(p1, pixel, until, pen);
                 let p = self.graphics.p1;
@@ -344,6 +365,7 @@ impl<H: Hal> RustyVdp<H> {
                 let tall = g.width > 2 * g.height;
                 let size = 2.0 * (rx * rx + ry * ry * if tall { 4.0 } else { 1.0 }).sqrt();
                 let h = if tall { size / 2.0 } else { size };
+
                 self.draw_circle(p2.0, p2.1, size as i32, h as i32, operation == 0x98, pen);
             }
             0xa0 => {
@@ -376,6 +398,7 @@ impl<H: Hal> RustyVdp<H> {
                 if g.path.is_empty() {
                     g.path.extend([p3, p2]);
                 }
+
                 g.path.push(p1);
                 return true;
             }
@@ -403,10 +426,12 @@ impl<H: Hal> RustyVdp<H> {
     pub(crate) fn set_graphics_viewport(&mut self, left: i16, bottom: i16, right: i16, top: i16) {
         let (x1, y1) = self.graphics.to_screen(left, top);
         let (x2, y2) = self.graphics.to_screen(right, bottom);
+
         let (w, h) = (
             i16::try_from(self.mode.info.width).unwrap_or(i16::MAX),
             i16::try_from(self.mode.info.height).unwrap_or(i16::MAX),
         );
+
         if x1 >= 0 && x2 < w && y1 >= 0 && y2 < h && x2 >= x1 && y2 >= y1 {
             self.text.graphics_viewport = Rect::new(x1.into(), y1.into(), x2.into(), y2.into());
             graphics_log!(
@@ -440,6 +465,7 @@ impl<H: Hal> RustyVdp<H> {
             p1.0.max(p2.0).into(),
             p1.1.max(p2.1).into(),
         );
+
         overlap(r, self.screen_rect())
     }
 
@@ -450,6 +476,7 @@ impl<H: Hal> RustyVdp<H> {
         if !self.text.set_viewport(screen, r) {
             graphics_log!(self, "vdp_textViewport: Invalid Viewport\n\r");
         }
+
         self.send_mode_information();
     }
 
@@ -482,16 +509,19 @@ impl<H: Hal> RustyVdp<H> {
             i32::from(g.p1.1) - i32::from(g.origin.1),
         );
         let screen = self.screen_rect();
+
         let shift = |r: Rect| {
             overlap(
                 Rect::new(r.x1 + dx, r.y1 + dy, r.x2 + dx, r.y2 + dy),
                 screen,
             )
         };
+
         let text = shift(self.text.viewport);
         if text.x1 <= text.x2 && text.y1 <= text.y2 {
             self.text.viewport = text;
         }
+
         self.text.graphics_viewport = shift(self.text.graphics_viewport);
         self.origin_from_point();
         self.text.cursor = (self.text.cursor.0 + dx, self.text.cursor.1 + dy);
@@ -504,13 +534,16 @@ impl<H: Hal> RustyVdp<H> {
         let screen = self.screen_rect();
         self.text.viewport = screen;
         self.text.graphics_viewport = screen;
+
         // agon-vdp makes the text viewport the active one, even after
         // VDU 5, and homes the active cursor in it.
         self.text.graphics_viewport_active = false;
         self.text.clip = screen;
         self.with_active_cursor(|v| v.text.cursor_home());
+
         self.graphics.set_origin(0, 0);
         self.graphics.push_point(0, 0);
+
         graphics_log!(self, "vdu_resetViewport\n\r");
     }
 }
@@ -544,6 +577,7 @@ mod tests {
         g.set_logical_coords(false);
         assert_eq!(g.origin, (0, 0));
         assert_eq!(g.to_screen(10, 20), (10, 20));
+
         g.set_logical_coords(true);
         assert_eq!(g.origin, (0, 239));
     }
@@ -554,6 +588,7 @@ mod tests {
         g.set_logical_coords(false);
         g.set_origin(100, 50);
         assert_eq!(g.to_screen(0, 0), (100, 50));
+
         g.push_point(10, 10);
         g.push_point_relative(5, -5);
         assert_eq!((g.p2, g.p1), ((110, 60), (115, 55)));

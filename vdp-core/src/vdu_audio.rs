@@ -78,6 +78,7 @@ impl<H: Hal> RustyVdp<H> {
         let Some(command) = self.read_byte_t() else {
             return;
         };
+
         if let Some(status) = self.audio_command(channel, command) {
             self.send_packet(PACKET_AUDIO, &[channel, status]);
         }
@@ -91,10 +92,12 @@ impl<H: Hal> RustyVdp<H> {
                 let volume = self.read_byte_t()?;
                 let frequency = self.read_word_t()?;
                 let duration = self.read_word_t()?;
+
                 audio_log!(
                     self,
                     "audio: play {channel},{volume},{frequency},{duration}\n\r"
                 );
+
                 self.audio
                     .lock()
                     .play_note(channel, volume, frequency, duration)
@@ -115,11 +118,13 @@ impl<H: Hal> RustyVdp<H> {
                 } else {
                     0
                 };
+
                 audio_log!(
                     self,
                     "audio: channel {channel} waveform {}\n\r",
                     waveform as i8
                 );
+
                 self.audio
                     .lock()
                     .set_waveform(channel, waveform as i8, sample_id)
@@ -159,6 +164,7 @@ impl<H: Hal> RustyVdp<H> {
                 } else {
                     u16::from(self.read_byte_t()?)
                 };
+
                 self.audio.lock().set_parameter(channel, parameter, value)
             }
             _ => {
@@ -166,6 +172,7 @@ impl<H: Hal> RustyVdp<H> {
                 return None;
             }
         };
+
         Some(status)
     }
 
@@ -173,6 +180,7 @@ impl<H: Hal> RustyVdp<H> {
     /// sample number; the `BUFFER_` actions give a buffer ID instead.
     fn sample_command(&mut self, channel: u8, action: u8) -> Option<u8> {
         let sample = sample_buffer(channel as i8);
+
         let status = match action {
             SAMPLE_LOAD => {
                 let length = self.read_24_t()?;
@@ -193,6 +201,7 @@ impl<H: Hal> RustyVdp<H> {
                 } else {
                     DEFAULT_SAMPLE_RATE as u16
                 };
+
                 self.sample_from_buffer(buffer, format, rate)
             }
             SAMPLE_SET_FREQUENCY => {
@@ -233,6 +242,7 @@ impl<H: Hal> RustyVdp<H> {
                 0
             }
         };
+
         Some(status)
     }
 
@@ -242,16 +252,19 @@ impl<H: Hal> RustyVdp<H> {
             audio_log!(self, "vdu_sys_audio: buffer {buffer} not found\n\r");
             return 0;
         };
+
         let rate = if format & FORMAT_WITH_RATE != 0 {
             u32::from(rate)
         } else {
             DEFAULT_SAMPLE_RATE
         };
+
         let base = if format & FORMAT_TUNEABLE != 0 {
             DEFAULT_SAMPLE_FREQUENCY
         } else {
             0
         };
+
         let sample = Sample::new(blocks.to_vec(), format & FORMAT_DATA_MASK, rate, base);
         let mut synth = self.audio.lock();
         synth.clear_sample(buffer);
@@ -266,6 +279,7 @@ impl<H: Hal> RustyVdp<H> {
         if !self.audio.lock().channel_enabled(channel) {
             return 0;
         }
+
         let envelope = match kind {
             ENVELOPE_NONE => None,
             ENVELOPE_ADSR => {
@@ -277,6 +291,7 @@ impl<H: Hal> RustyVdp<H> {
                         release: vdp.read_word_t()?,
                     })
                 };
+
                 let Some(env) = read(self) else { return 0 };
                 Some(env)
             }
@@ -292,6 +307,7 @@ impl<H: Hal> RustyVdp<H> {
                         })
                         .collect()
                 };
+
                 let Some(attack) = phases(self) else { return 0 };
                 let Some(sustain) = phases(self) else {
                     return 0;
@@ -299,12 +315,14 @@ impl<H: Hal> RustyVdp<H> {
                 let Some(release) = phases(self) else {
                     return 0;
                 };
+
                 Some(VolumeEnvelope::Multiphase(Multiphase::new(
                     attack, sustain, release,
                 )))
             }
             _ => return 0,
         };
+
         self.audio.lock().set_volume_envelope(channel, envelope)
     }
 
@@ -313,6 +331,7 @@ impl<H: Hal> RustyVdp<H> {
         if !self.audio.lock().channel_enabled(channel) {
             return 0;
         }
+
         let envelope = match kind {
             ENVELOPE_NONE => None,
             FREQUENCY_ENVELOPE_STEPPED => {
@@ -320,6 +339,7 @@ impl<H: Hal> RustyVdp<H> {
                     let count = vdp.read_byte_t()?;
                     let control = vdp.read_byte_t()?;
                     let step_ms = vdp.read_word_t()?;
+
                     let phases = (0..count)
                         .map(|_| {
                             Some(StepPhase {
@@ -328,6 +348,7 @@ impl<H: Hal> RustyVdp<H> {
                             })
                         })
                         .collect::<Option<Vec<_>>>()?;
+
                     Some(FrequencyEnvelope::new(
                         phases,
                         step_ms,
@@ -336,11 +357,13 @@ impl<H: Hal> RustyVdp<H> {
                         control & FREQUENCY_RESTRICT != 0,
                     ))
                 };
+
                 let Some(env) = read(self) else { return 0 };
                 Some(env)
             }
             _ => return 0,
         };
+
         self.audio.lock().set_frequency_envelope(channel, envelope)
     }
 }

@@ -31,6 +31,7 @@ impl Format {
         if is_16bit && shift & FORMAT_SHIFT_TOPBIT != 0 {
             shift |= FORMAT_FLAGS;
         }
+
         Self {
             fixed,
             is_16bit,
@@ -100,11 +101,13 @@ pub fn f16_to_f32(h: u16) -> f32 {
         if fraction == 0 {
             return f32::from_bits(sign);
         }
+
         // Subnormal.
         while fraction & 0x400 == 0 {
             fraction <<= 1;
             exponent = exponent.wrapping_sub(1);
         }
+
         exponent = exponent.wrapping_add(1);
         fraction &= 0x3FF;
     } else if exponent == 31 {
@@ -118,6 +121,7 @@ pub fn f16_to_f32(h: u16) -> f32 {
             f32::NAN
         };
     }
+
     let exponent = exponent.wrapping_add(127 - 15) << 23;
     f32::from_bits(sign | exponent | fraction << 13)
 }
@@ -133,10 +137,12 @@ pub fn f32_to_f16(value: f32) -> u16 {
         if fraction == 0 {
             return sign as u16;
         }
+
         while fraction & 0x40_0000 == 0 {
             fraction <<= 1;
             exponent = exponent.wrapping_sub(1);
         }
+
         exponent = exponent.wrapping_add(1);
         fraction &= 0x7F_FFFF;
     } else if exponent == 0xFF {
@@ -146,6 +152,7 @@ pub fn f32_to_f16(value: f32) -> u16 {
             (sign | 0x7C00 | fraction >> 13) as u16
         };
     }
+
     let exponent = exponent.wrapping_sub(127).wrapping_add(15) << 10;
     (sign | exponent | fraction >> 13) as u16
 }
@@ -159,6 +166,7 @@ pub fn multiply(a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> 
             c[i * k + j] = (0..n).fold(0.0, |sum, s| sum + a[i * n + s] * b[s * k + j]);
         }
     }
+
     c
 }
 
@@ -176,6 +184,7 @@ pub fn identity(n: usize) -> Vec<f32> {
     for i in 0..n {
         m[i * n + i] = 1.0;
     }
+
     m
 }
 
@@ -206,6 +215,7 @@ impl Mat {
     fn cofactor(&self, row: usize, col: usize, n: usize) -> Mat {
         let mut result = Mat::zeros(n);
         let (mut i, mut j) = (0, 0);
+
         for r in 0..n {
             for c in 0..n {
                 if r != row && c != col {
@@ -229,12 +239,14 @@ impl Mat {
         if n == 1 {
             return self.at(0, 0);
         }
+
         let mut d = 0.0;
         let mut sign = 1.0;
         for f in 0..n {
             d += self.at(0, f) * self.cofactor(0, f, n).det(n - 1) * sign;
             sign = -sign;
         }
+
         d
     }
 }
@@ -246,11 +258,13 @@ pub fn inverse(m: &[f32], n: usize) -> Vec<f32> {
         n,
         data: m.to_vec(),
     };
+
     let det = m.det(n);
     let mut out = vec![0.0; n * n];
     if det == 0.0 {
         return out;
     }
+
     for i in 0..n {
         for j in 0..n {
             // The adjugate is the transposed cofactor matrix.
@@ -287,6 +301,7 @@ mod tests {
         for v in [0.0, 1.0, -2.5, 0.000_061_035_156, 65504.0] {
             assert_eq!(f16_to_f32(f32_to_f16(v)), v, "{v}");
         }
+
         assert_eq!(f32_to_f16(1.0), 0x3C00);
         assert_eq!(f16_to_f32(0x0001), 2f32.powi(-24));
         assert!(f16_to_f32(0x7E00).is_nan());
@@ -300,11 +315,13 @@ mod tests {
         assert_eq!(f.to_float(0x180), 1.5);
         assert_eq!(f.to_float((-512i32) as u32), -2.0);
         assert_eq!(f.from_float(-2.0), (-512i32) as u32);
+
         // 16-bit with a negative shift: whole numbers times 4.
         let f = Format::new(FORMAT_FIXED | FORMAT_16BIT | 0x1E);
         assert_eq!(f.shift, -2);
         assert_eq!(f.to_float(3), 12.0);
         assert_eq!(f.from_float(-12.0), 0xFFFD);
+
         // Floats ignore the shift.
         assert_eq!(Format::new(5).to_float(2.0f32.to_bits()), 2.0);
         assert_eq!(Format::new(FORMAT_16BIT).from_float(-2.0), 0xC000);
@@ -315,6 +332,7 @@ mod tests {
         // Scale by 2 and 3, then move by 10, -4.
         let m = [2.0, 0.0, 10.0, 0.0, 3.0, -4.0, 0.0, 0.0, 1.0];
         assert_eq!(transform_point(&m, 1.5, 2.0), (13.0, 2.0));
+
         // Sums start from +0.0, so a zero result is never -0.0.
         let z = transform_point(&[-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0], 0.0, 0.0);
         assert!(z.0.is_sign_positive() && z.1.is_sign_positive());
@@ -325,10 +343,12 @@ mod tests {
         let a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]; // 2x3
         let b = [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]; // 3x2
         assert_eq!(multiply(&a, &b, 2, 3, 2), [58.0, 64.0, 139.0, 154.0]);
+
         let m = [2.0, 0.0, 1.0, 0.0, 4.0, 0.0, 0.0, 0.0, 1.0];
         let inv = inverse(&m, 3);
         assert_eq!(multiply(&m, &inv, 3, 3, 3), identity(3));
         assert_eq!(inverse(&[1.0, 2.0, 2.0, 4.0], 2), [0.0; 4]);
+
         // esp-dsp's 4x4 determinants come out 0 here, so no inverse.
         let d = [
             2.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 0.0, 1.0,

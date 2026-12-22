@@ -606,36 +606,43 @@ static TERM_ADM3A: TermInfo = TermInfo {
     video: &VIDEO_ADM3A,
     keys: &KBD_GENERIC,
 };
+
 static TERM_ADM31: TermInfo = TermInfo {
     init: b"",
     video: &VIDEO_ADM31,
     keys: &KBD_GENERIC,
 };
+
 static TERM_HAZELTINE1500: TermInfo = TermInfo {
     init: b"",
     video: &VIDEO_HAZELTINE1500,
     keys: &KBD_GENERIC,
 };
+
 static TERM_OSBORNE: TermInfo = TermInfo {
     init: b"",
     video: &VIDEO_OSBORNE,
     keys: &KBD_GENERIC,
 };
+
 static TERM_KAYPRO: TermInfo = TermInfo {
     init: b"",
     video: &VIDEO_KAYPRO,
     keys: &KBD_GENERIC,
 };
+
 static TERM_VT52: TermInfo = TermInfo {
     init: b"\x1b[?2l",
     video: &VIDEO_VT52,
     keys: &KBD_GENERIC,
 };
+
 static TERM_ANSILEGACY: TermInfo = TermInfo {
     init: b"",
     video: &VIDEO_ANSILEGACY,
     keys: &KBD_GENERIC,
 };
+
 static TERM_ADDS25: TermInfo = TermInfo {
     init: b"",
     video: &VIDEO_ADDS25,
@@ -691,8 +698,10 @@ impl Converter {
         if self.matched.is_empty() && c >= 32 && c != 0x7F && c != b'~' {
             return vec![c];
         }
+
         let count = self.matched.len();
         self.matched.push(c);
+
         let start = self.item.unwrap_or(0);
         for i in start..info.video.len() {
             let item = &info.video[i];
@@ -705,6 +714,7 @@ impl Converter {
                     continue;
                 }
             }
+
             let want = item.seq.get(count).copied().unwrap_or(0);
             if want == 0xFF || want == c {
                 if item.seq.len() == count + 1 {
@@ -719,6 +729,7 @@ impl Converter {
                 return Vec::new();
             }
         }
+
         // No match: what came, as it came.
         self.item = None;
         std::mem::take(&mut self.matched)
@@ -772,6 +783,7 @@ impl Converter {
                 return format!("\x1b[{y};{x}H").into_bytes();
             }
         };
+
         s.to_vec()
     }
 }
@@ -792,6 +804,7 @@ mod tests {
     fn adm3a() {
         assert_eq!(run(&TERM_ADM3A, b"a\x1a"), b"a\x1b[H\x1b[J");
         assert_eq!(run(&TERM_ADM3A, b"\x1b=%(x"), b"\x1b[6;9Hx");
+
         // Not a sequence: passed on.
         assert_eq!(run(&TERM_ADM3A, b"\x1bQx"), b"\x1bQx");
         assert_eq!(run(&TERM_ADM3A, b"\r\n"), b"\r\n");

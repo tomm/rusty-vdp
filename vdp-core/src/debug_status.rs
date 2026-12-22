@@ -96,6 +96,7 @@ fn percent(part: Duration, whole: Duration) -> String {
     if whole.is_zero() {
         return "-".into();
     }
+
     let p = part.as_secs_f64() * 100.0 / whole.as_secs_f64();
     if part.is_zero() {
         "0%".into()
@@ -111,11 +112,13 @@ impl DebugStatus {
     /// fits a 40-column mode.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![format!("rusty-vdp {VERSION} up {}", hms(self.uptime))];
+
         if !self.memory.is_empty() {
             lines.push(format!(
                 "{:<8}{:>6}{:>6}{:>6}{:>6}{:>7}",
                 "Memory", "Total", "Used", "Free", "Peak", "MaxBlk"
             ));
+
             for m in &self.memory {
                 lines.push(format!(
                     "{:<8.8}{:>6}{:>6}{:>6}{:>6}{:>7}",
@@ -128,21 +131,26 @@ impl DebugStatus {
                 ));
             }
         }
+
         if !self.tasks.is_empty() {
             let mut tasks: Vec<&TaskStats> = self.tasks.iter().collect();
             tasks.sort_by(|a, b| b.cpu_time.cmp(&a.cpu_time).then(a.name.cmp(&b.name)));
+
             lines.push(String::new());
             lines.push(format!(
                 "{} tasks, CPU over {:.1}s",
                 tasks.len(),
                 self.cpu_period.as_secs_f64()
             ));
+
             lines.push(format!(
                 "{:<13} {:>4} {:>3} {:>5} {:<5} {:>4}",
                 "Task", "Core", "Pri", "Stack", "State", "CPU"
             ));
+
             for t in tasks {
                 let name = if t.name.is_empty() { "<anon>" } else { &t.name };
+
                 lines.push(format!(
                     "{:<13.13} {:>4} {:>3} {:>5} {:<5} {:>4}",
                     name,
@@ -154,6 +162,7 @@ impl DebugStatus {
                 ));
             }
         }
+
         lines
     }
 }
@@ -176,11 +185,13 @@ impl<H: Hal> RustyVdp<H> {
                 "No debug status from this HAL".into(),
             ],
         };
+
         let mut text = String::new();
         for line in lines {
             text += &line;
             text += "\r\n";
         }
+
         self.hal.dbg_serial_write(text.as_bytes());
         self.print_vdu(&text);
     }
@@ -244,6 +255,7 @@ mod tests {
                 "a-very-long-t    -   -     - ?       0%",
             ]
         );
+
         assert!(lines[0].ends_with(" up 1:02:03"), "{lines:?}");
         assert!(lines.iter().all(|l| l.len() < 40), "{lines:?}");
     }
@@ -261,9 +273,11 @@ mod tests {
         vdp.hal().debug_status = Some(status());
         vdp.hal().dbg_serial.clear();
         vdp.write_vdu(&[23, 0, 0xFD, 0]);
+
         let serial = String::from_utf8(vdp.hal().dbg_serial.clone()).unwrap();
         assert!(serial.starts_with("rusty-vdp "), "{serial}");
         assert!(serial.contains("\r\nmain             0   1"), "{serial}");
+
         let screen = text(&mut vdp).join("\n");
         assert!(screen.contains("main             0   1"), "{screen}");
     }
@@ -281,6 +295,7 @@ mod tests {
         let mut vdp = booted_vdp(&[]);
         vdp.hal().debug_status = Some(status());
         vdp.hal().dbg_serial.clear();
+
         vdp.write_vdu(&[23, 0, 0xFD, 1, 23, 0, 0xFD, 0xFF]);
         assert!(vdp.hal().dbg_serial.is_empty());
         assert_eq!(vdp.hal().restarts, 0);

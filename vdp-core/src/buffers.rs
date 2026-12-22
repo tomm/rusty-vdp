@@ -49,6 +49,7 @@ impl BlockData {
         let mut data = Vec::new();
         data.try_reserve_exact(size).ok()?;
         data.extend((0..size).map(|_| AtomicU8::new(0)));
+
         Some(Arc::new(Self {
             data: data.into_boxed_slice(),
             write_pos: Some(AtomicU32::new(0)),
@@ -89,9 +90,11 @@ impl BlockData {
         if offset + data.len() > self.len() {
             return false;
         }
+
         for (i, &b) in data.iter().enumerate() {
             self.data[offset + i].store(b, Relaxed);
         }
+
         true
     }
 
@@ -104,10 +107,12 @@ impl BlockData {
         let Some(pos) = &self.write_pos else {
             return false;
         };
+
         let p = pos.load(Relaxed) as usize;
         if p >= self.len() {
             return false;
         }
+
         self.data[p].store(value, Relaxed);
         pos.store(p as u32 + 1, Relaxed);
         true
@@ -138,6 +143,7 @@ pub fn span(blocks: &[Block], offset: &mut Offset, size: u32) -> usize {
         if offset.offset.saturating_add(size) <= len {
             return (len - offset.offset) as usize;
         }
+
         offset.offset = offset.offset.saturating_sub(len);
         offset.block += 1;
     }
@@ -149,10 +155,12 @@ pub fn get_byte(blocks: &[Block], offset: &mut Offset, iterate: bool) -> Option<
     if span(blocks, offset, 1) == 0 {
         return None;
     }
+
     let b = blocks[offset.block].get(offset.offset as usize);
     if iterate {
         offset.offset += 1;
     }
+
     b
 }
 
@@ -161,10 +169,12 @@ pub fn set_byte(blocks: &[Block], offset: &mut Offset, value: u8, iterate: bool)
     if span(blocks, offset, 1) == 0 {
         return false;
     }
+
     blocks[offset.block].set(offset.offset as usize, value);
     if iterate {
         offset.offset += 1;
     }
+
     true
 }
 
@@ -174,14 +184,17 @@ pub fn read_bytes(blocks: &[Block], offset: &mut Offset, n: u32, iterate: bool) 
     if span(blocks, offset, n) == 0 {
         return None;
     }
+
     let block = &blocks[offset.block];
     let start = offset.offset as usize;
     let bytes = (start..start + n as usize)
         .filter_map(|i| block.get(i))
         .collect();
+
     if iterate {
         offset.offset += n;
     }
+
     Some(bytes)
 }
 
@@ -190,6 +203,7 @@ pub fn consolidate(blocks: &[Block]) -> Block {
     if let [block] = blocks {
         return block.clone();
     }
+
     BlockData::new(blocks.iter().flat_map(|b| b.to_vec()).collect())
 }
 
@@ -199,6 +213,7 @@ pub fn split(blocks: &[Block], length: u16) -> Vec<Block> {
     if length == 0 {
         return Vec::new();
     }
+
     let data: Vec<u8> = blocks.iter().flat_map(|b| b.to_vec()).collect();
     data.chunks(usize::from(length))
         .map(|c| BlockData::new(c.to_vec()))
@@ -400,6 +415,7 @@ impl BufferStream {
             }
             position -= len;
         }
+
         self.block = self.blocks.len();
         self.pos = 0;
     }
@@ -425,6 +441,7 @@ mod tests {
                 block: 1
             }
         );
+
         // Two bytes from offset 2 do not fit in block 0: the next block.
         let mut o = Offset::new(2);
         assert_eq!(span(&b, &mut o, 2), 2);
@@ -435,6 +452,7 @@ mod tests {
                 block: 1
             }
         );
+
         let mut o = Offset::new(6);
         assert_eq!(span(&b, &mut o, 1), 0);
     }
@@ -444,6 +462,7 @@ mod tests {
         let mut s = BufferStream::new(blocks(&[&[1, 2], &[], &[3]]));
         assert_eq!(s.read(), Some(1));
         assert_eq!(s.read(), Some(2));
+
         assert_eq!(
             s.tell(),
             Offset {
@@ -451,11 +470,14 @@ mod tests {
                 block: 2
             }
         );
+
         assert_eq!(s.read(), Some(3));
         assert!(!s.available());
         assert_eq!(s.read(), None);
+
         s.seek(Offset::new(1));
         assert_eq!(s.read(), Some(2));
+
         s.seek(Offset {
             offset: 5,
             block: 0,
@@ -476,6 +498,7 @@ mod tests {
         let b = blocks(&[&[1, 2, 3], &[4, 5]]);
         let parts: Vec<Vec<u8>> = split(&b, 2).iter().map(|b| b.to_vec()).collect();
         assert_eq!(parts, [vec![1, 2], vec![3, 4], vec![5]]);
+
         assert_eq!(consolidate(&b).to_vec(), [1, 2, 3, 4, 5]);
         assert!(Arc::ptr_eq(&consolidate(&b[..1]), &b[0]));
     }
@@ -487,9 +510,11 @@ mod tests {
         bufs.add_callback(2, 0);
         bufs.add_callback(1, 4);
         assert_eq!(bufs.callbacks(0), [1, 2]);
+
         bufs.remove_callback(1, ALL_BUFFERS);
         assert_eq!(bufs.callbacks(0), [2]);
         assert!(bufs.callbacks(4).is_empty());
+
         bufs.remove_callback(ALL_BUFFERS, 0);
         assert!(bufs.callbacks(0).is_empty());
     }

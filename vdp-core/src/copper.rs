@@ -69,6 +69,7 @@ impl Copper {
             self.list.truncate(1);
             return;
         }
+
         let mut row = 0u32;
         self.list = pairs
             .iter()
@@ -91,9 +92,11 @@ impl<H: Hal> RustyVdp<H> {
         let Some(command) = self.read_byte_t() else {
             return;
         };
+
         // As agon-vdp, the arguments are read in every mode, but only
         // paletted modes act on them.
         let paletted = self.palette.is_paletted();
+
         match command {
             COPPER_CREATE_PALETTE => {
                 if let Some(id) = self.read_word_t()
@@ -118,6 +121,7 @@ impl<H: Hal> RustyVdp<H> {
                         }
                         _ => self.copper.delete(id),
                     }
+
                     self.update_hardware_palette();
                 }
             }
@@ -125,6 +129,7 @@ impl<H: Hal> RustyVdp<H> {
                 let Some(id) = self.read_word_t() else {
                     return;
                 };
+
                 let mut args = [0u8; 4];
                 for a in &mut args {
                     let Some(b) = self.read_byte_t() else {
@@ -132,6 +137,7 @@ impl<H: Hal> RustyVdp<H> {
                     };
                     *a = b;
                 }
+
                 if paletted {
                     let [index, r, g, b] = args;
                     let colour = Rgb222::from_levels(r >> 6, g >> 6, b >> 6);
@@ -174,6 +180,7 @@ impl<H: Hal> RustyVdp<H> {
             let n = p.len();
             p[usize::from(index) % n] = colour;
         }
+
         self.update_hardware_palette();
     }
 
@@ -184,10 +191,12 @@ impl<H: Hal> RustyVdp<H> {
             debug_log!(self, "vdu_sys_copper: buffer {} not found\n\r", id);
             return;
         };
+
         // agon-vdp reads a block that is not there if the buffer is empty.
         let Some(block) = blocks.first() else {
             return;
         };
+
         let pairs: Vec<(u16, u16)> = block
             .to_vec()
             .chunks_exact(4)
@@ -198,6 +207,7 @@ impl<H: Hal> RustyVdp<H> {
                 )
             })
             .collect();
+
         if paletted {
             self.copper.set_list(&pairs);
             self.update_hardware_palette();
@@ -212,6 +222,7 @@ impl<H: Hal> RustyVdp<H> {
             0 => hw,
             _ => self.copper.palettes.get(&id).map_or(hw, Vec::as_slice),
         };
+
         let list = &self.copper.list;
         if list.iter().all(|b| b.1 == list[0].1) {
             self.hal.video_set_palette(palette(list[0].1));
@@ -244,8 +255,10 @@ mod tests {
         c.set_list(&[(10, 1), (20, 7), (5, 1)]);
         // Palette 7 does not exist: palette 0.
         assert_eq!(c.list, [(10, 1), (30, 0), (35, 1)]);
+
         c.set_list(&[]);
         assert_eq!(c.list, [(10, 1)]);
+
         c.set_list(&[(10, 1), (20, 1)]);
         c.delete(1);
         assert_eq!(c.list, [(10, 0), (30, 0)]);

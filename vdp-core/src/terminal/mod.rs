@@ -247,6 +247,7 @@ struct AltScreen {
 }
 
 const ESC: u8 = 0x1B;
+
 /// FabGL's `hex2digit` of a lower-cased character: other characters give
 /// whatever its sum makes of them.
 fn hex_digit(c: u8) -> u8 {
@@ -461,8 +462,10 @@ impl Terminal {
             write_fabgl_seq: false,
             last_written: 0,
         };
+
         t.set_132_column_mode(false, host);
         t.reset(host);
+
         // FabGL's connectSerialPort: "just in case a reset occurred after an
         // XOFF".
         host.send(&[0x11]);
@@ -484,6 +487,7 @@ impl Terminal {
                 self.feed(b, host);
             }
         }
+
         // Inside a FabGL sequence (which may hold any byte) there is no
         // translation.
         if self.write_fabgl_seq {
@@ -493,6 +497,7 @@ impl Terminal {
         } else if self.allow_fabgl > 0 && self.last_written == ESC && c == EXT_START {
             self.write_fabgl_seq = true;
         }
+
         self.last_written = c;
         self.event.take()
     }
@@ -512,17 +517,22 @@ impl Terminal {
             self.prev_cursor_enabled = self.enable_cursor(false, host);
             self.prev_blinking_text_enabled = self.enable_blinking_text(false);
         }
+
         self.input.push(c);
         self.pos = 0;
+
         if self.consume_item(host).is_none() {
             return;
         }
+
         self.input.clear();
         self.enable_blinking_text(self.prev_blinking_text_enabled);
         self.enable_cursor(self.prev_cursor_enabled, host);
+
         if self.reset_requested {
             self.reset(host);
         }
+
         for b in std::mem::take(&mut self.inserted) {
             self.feed(b, host);
         }
@@ -612,6 +622,7 @@ impl Terminal {
         if !self.ansi_mode {
             return self.consume_esc_vt52(host);
         }
+
         let c = self.next(true, host)?;
         match c {
             b'[' => return self.consume_csi(host),
@@ -666,6 +677,7 @@ impl Terminal {
             b'>' => self.keypad_application = false,
             _ => {}
         }
+
         Some(())
     }
 
@@ -682,9 +694,11 @@ impl Terminal {
                 question = true;
                 continue;
             }
+
             if !c.is_ascii_digit() && c != b';' {
                 return Some((params, count, question, c));
             }
+
             if p < MAX_CSI_PARAMS - 1 {
                 if c == b';' {
                     p += 1;
@@ -701,10 +715,12 @@ impl Terminal {
         let (params, count, question, c) = self.params(host)?;
         let p0 = params[0];
         let n = p0.max(1);
+
         if question && (c == b'h' || c == b'l') {
             self.dec_private_mode(p0, c == b'h', host);
             return Some(());
         }
+
         match c {
             b' ' => {
                 if self.next(true, host)? == b'q' {
@@ -869,6 +885,7 @@ impl Terminal {
             },
             _ => {}
         }
+
         Some(())
     }
 
@@ -999,6 +1016,7 @@ impl Terminal {
     fn consume_dcs<H: TermHost>(&mut self, host: &mut H) -> Option<()> {
         let (_, _, _, c) = self.params(host)?;
         let mut content = vec![c];
+
         loop {
             let c = self.next(false, host)?;
             if c == ESC {
@@ -1011,6 +1029,7 @@ impl Terminal {
             }
             content.push(c);
         }
+
         // DECRQSS for DECSCL: DCS 1 $ r 6 level ; bits " p ST.
         if self.conformance_level >= 3 && content == b"$q\"p" {
             self.send_dcs(host);
@@ -1019,6 +1038,7 @@ impl Terminal {
             host.send(if self.ctrl_bits == 7 { b"1" } else { b"0" });
             host.send(b"\"p\x1B\\");
         }
+
         Some(())
     }
 
@@ -1072,6 +1092,7 @@ impl Terminal {
             b'G' => self.vt52_graphics = false,
             _ => {}
         }
+
         Some(())
     }
 
@@ -1109,8 +1130,10 @@ impl Terminal {
             } else if sign == 0 {
                 sign = 1;
             }
+
             val = val.wrapping_mul(10).wrapping_add(i32::from(c - b'0'));
         }
+
         Some(val * sign)
     }
 
@@ -1144,6 +1167,7 @@ impl Terminal {
                 let col = self.ext_byte(host)?;
                 let row = self.ext_byte(host)?;
                 self.ext_byte(host)?;
+
                 let y = self.absolute_row(i32::from(row));
                 self.set_cursor_pos(i32::from(col), y);
             }
@@ -1152,6 +1176,7 @@ impl Terminal {
                 self.ext_byte(host)?;
                 let row = self.ext_int(host)? as u8;
                 self.ext_byte(host)?;
+
                 let y = self.absolute_row(i32::from(row));
                 self.set_cursor_pos(i32::from(col), y);
             }
@@ -1211,6 +1236,7 @@ impl Terminal {
                 let style = self.ext_byte(host)?;
                 let on = self.ext_byte(host)? != 0;
                 self.ext_byte(host)?;
+
                 let o = &mut self.opts;
                 match style {
                     0 => o.bold = on,
@@ -1222,6 +1248,7 @@ impl Terminal {
                     6 => o.invert = on,
                     _ => {}
                 }
+
                 host.canvas().glyph = self.opts;
             }
             b'Y' => {
@@ -1239,6 +1266,7 @@ impl Terminal {
                     }
                     seq.push(c);
                 }
+
                 self.user_sequence(&seq, host);
             }
             b'D' => {
@@ -1250,6 +1278,7 @@ impl Terminal {
                     b'X' => GpioMode::InputOutput,
                     _ => GpioMode::Disabled,
                 };
+
                 let pin = self.ext_int(host)?;
                 self.ext_byte(host)?;
                 host.gpio_configure(pin, mode);
@@ -1273,6 +1302,7 @@ impl Terminal {
                 self.ext_byte(host)?;
                 let pin = self.ext_int(host)?;
                 self.ext_byte(host)?;
+
                 host.adc_configure(bits, attenuation, pin);
             }
             b'C' => {
@@ -1290,6 +1320,7 @@ impl Terminal {
                 self.ext_byte(host)?;
                 let volume = (self.ext_int(host)? & 0x7f) as u8;
                 self.ext_byte(host)?;
+
                 host.sound(waveform, frequency, duration, volume);
             }
             b'H' => {
@@ -1318,6 +1349,7 @@ impl Terminal {
             b'G' => self.consume_fabgl_graphics(host)?,
             _ => {}
         }
+
         Some(())
     }
 
@@ -1335,6 +1367,7 @@ impl Terminal {
             }
             cmd.push(c);
         }
+
         // `n` numbers, each followed by a separator (or the end code), as
         // 16-bit coordinates.
         let mut coords = |n: usize, t: &mut Self| -> Option<Vec<i32>> {
@@ -1346,6 +1379,7 @@ impl Terminal {
                 })
                 .collect()
         };
+
         match &cmd[..] {
             b"CLEAR" => {
                 self.ext_byte(host)?;
@@ -1364,6 +1398,7 @@ impl Terminal {
                     }
                 }
                 self.ext_byte(host)?;
+
                 if cmd == b"PEN" {
                     host.canvas().pen = rgb;
                 } else {
@@ -1412,6 +1447,7 @@ impl Terminal {
                         break;
                     }
                 }
+
                 host.draw(Draw::Path(points, cmd[0] == b'F'));
             }
             b"SPRITEDEF" => {
@@ -1423,6 +1459,7 @@ impl Terminal {
                 self.ext_byte(host)?;
                 let format = self.ext_byte(host)?;
                 self.ext_byte(host)?;
+
                 let (format, bytes) = match format {
                     b'M' => {
                         let mut rgb = [0u8; 3];
@@ -1430,6 +1467,7 @@ impl Terminal {
                             *c = self.ext_int(host)? as u8;
                             self.ext_byte(host)?;
                         }
+
                         let row = width.wrapping_add(7) / 8;
                         (Some(SpriteFormat::Mask(rgb)), row.wrapping_mul(height))
                     }
@@ -1440,6 +1478,7 @@ impl Terminal {
                     ),
                     _ => (None, 0),
                 };
+
                 // Two hex digits a byte (FabGL's hex2digit, for any
                 // character), until the end code; one more byte is read,
                 // for it.
@@ -1456,6 +1495,7 @@ impl Terminal {
                     }
                     data.push(hex_digit(hi) << 4 | hex_digit(lo));
                 }
+
                 if let Some(format) = format {
                     data.resize(bytes.max(0) as usize, 0);
                     host.sprite(SpriteCmd::Define {
@@ -1478,6 +1518,7 @@ impl Terminal {
                 self.ext_byte(host)?;
                 let y = self.ext_int(host)?;
                 self.ext_byte(host)?;
+
                 host.sprite(SpriteCmd::Set {
                     index,
                     visible,
@@ -1488,6 +1529,7 @@ impl Terminal {
             }
             _ => {}
         }
+
         Some(())
     }
 
@@ -1528,6 +1570,7 @@ impl Terminal {
                 } else {
                     u32::MAX
                 };
+
                 if let Some(font) = host.font(id as u16) {
                     self.load_font(font, host);
                 }
@@ -1570,9 +1613,11 @@ impl Terminal {
         let Ok(info) = terminfo::by_type(kind) else {
             return;
         };
+
         self.ansi_mode = true;
         self.conformance_level = 4;
         self.term_info = info;
+
         if let Some(info) = info {
             self.insert_input(info.init);
         }
@@ -1607,19 +1652,23 @@ impl Terminal {
         self.blinking_text_enabled = true;
         self.cursor_drawn = false;
         self.conv = terminfo::Converter::default();
+
         self.set_scrolling_region(1, self.rows, true);
         self.reset_tab_stops();
+
         self.opts = GlyphOptions {
             fill_background: true,
             ..GlyphOptions::default()
         };
         host.canvas().glyph = self.opts;
+
         // As FabGL: its paint options are reset first, so its
         // `reverseVideo(false)` then finds nothing to change, and the
         // canvas stays swapped (PLATFORM-VDP-BUGS.md).
         self.reverse_video = false;
         self.set_bg(self.default_bg, host);
         self.set_fg(self.default_fg, host);
+
         self.saved.clear();
         self.clear(host);
     }
@@ -1632,6 +1681,7 @@ impl Terminal {
             self.max_columns = Some(132);
             self.max_rows = Some(25);
         }
+
         let font = TermFont::preset(w, h, if on { 132 } else { 80 }, 25);
         self.load_font(font, host);
     }
@@ -1640,12 +1690,15 @@ impl Terminal {
     /// cleared.
     fn load_font<H: TermHost>(&mut self, font: TermFont, host: &mut H) {
         let (w, h) = host.screen_size();
+
         // FabGL's CodePages::get: 437 unless it knows the font's.
         self.codepage = if font.codepage == 1252 { 1252 } else { 437 };
         host.set_codepage(self.codepage);
+
         self.columns = i32::from(w) / i32::from(font.width.max(1));
         self.rows = i32::from(h) / i32::from(font.height.max(1));
         self.font = font;
+
         if let Some(m) = self.max_columns
             && m < self.columns
         {
@@ -1656,13 +1709,17 @@ impl Terminal {
         {
             self.rows = m;
         }
+
         self.columns = self.columns.max(1);
         self.rows = self.rows.max(1);
+
         self.tab_stops = vec![false; self.columns as usize];
         self.reset_tab_stops();
+
         self.map = vec![self.blank_cell(); (self.columns * self.rows) as usize];
         self.alt = None;
         self.alt_active = false;
+
         self.set_scrolling_region(1, self.rows, true);
         self.clear(host);
     }
@@ -1682,6 +1739,7 @@ impl Terminal {
         let brush = Self::actual_brush(host);
         let p = host.pixel(brush);
         host.fill_rect(0, 0, w, h, p);
+
         let blank = self.blank_cell();
         self.map.fill(blank);
     }
@@ -1706,6 +1764,7 @@ impl Terminal {
         if self.cell(1, self.cursor_y).opts.double_width != 0 {
             columns /= 2;
         }
+
         let mut x = self.cursor_x;
         while x < columns {
             x += 1;
@@ -1713,6 +1772,7 @@ impl Terminal {
                 break;
             }
         }
+
         self.set_cursor_pos(x, self.cursor_y);
     }
 
@@ -1743,6 +1803,7 @@ impl Terminal {
         if self.cursor_y == self.scroll_top {
             return true;
         }
+
         self.set_cursor_pos(self.cursor_x, self.cursor_y - 1);
         false
     }
@@ -1752,6 +1813,7 @@ impl Terminal {
         if self.cursor_y == self.scroll_down || self.cursor_y == self.rows {
             return true;
         }
+
         self.set_cursor_pos(self.cursor_x, self.cursor_y + 1);
         false
     }
@@ -1761,6 +1823,7 @@ impl Terminal {
     fn move_cursor(&mut self, offset: i32) {
         let pos = self.cursor_x - 1 + (self.cursor_y - 1) * self.columns + offset;
         let (mut x, mut y) = (pos % self.columns + 1, pos / self.columns + 1);
+
         if y < self.scroll_top {
             x = 1;
             y = self.scroll_top;
@@ -1769,6 +1832,7 @@ impl Terminal {
             x = self.columns;
             y = self.scroll_down;
         }
+
         self.set_cursor_pos(x, y);
     }
 
@@ -1776,6 +1840,7 @@ impl Terminal {
         self.scroll_top = top.clamp(1, self.rows);
         self.scroll_down = down.clamp(1, self.rows);
         self.canvas_region_screen = false;
+
         if reset_cursor {
             let y = if self.origin_mode { self.scroll_top } else { 1 };
             self.set_cursor_pos(1, y);
@@ -1815,6 +1880,7 @@ impl Terminal {
         if self.alt_active == on {
             return;
         }
+
         self.alt_active = on;
         let blank = self.blank_cell();
         let rows = self.rows;
@@ -1826,12 +1892,14 @@ impl Terminal {
             down: rows,
             cursor_blinking: true,
         });
+
         std::mem::swap(&mut alt.map, &mut self.map);
         std::mem::swap(&mut alt.x, &mut self.cursor_x);
         std::mem::swap(&mut alt.y, &mut self.cursor_y);
         std::mem::swap(&mut alt.top, &mut self.scroll_top);
         std::mem::swap(&mut alt.down, &mut self.scroll_down);
         std::mem::swap(&mut alt.cursor_blinking, &mut self.cursor_blinking);
+
         self.set_scrolling_region(self.scroll_top, self.scroll_down, false);
         self.past_last_col = false;
         self.refresh_all(host);
@@ -1842,6 +1910,7 @@ impl Terminal {
             let i = self.index(x, row);
             self.map[i].opts.double_width = value;
         }
+
         self.refresh(1, row, self.columns, row, host);
     }
 
@@ -1876,12 +1945,15 @@ impl Terminal {
                 scrolled = true;
             }
         }
+
         if self.insert_mode {
             self.insert_at(self.cursor_x, self.cursor_y, 1, host);
         }
+
         let i = self.index(self.cursor_x, self.cursor_y);
         let mut opts = self.opts;
         opts.double_width = self.map[i].opts.double_width;
+
         let cell = Cell {
             ch: c,
             fg: self.fg,
@@ -1889,6 +1961,7 @@ impl Terminal {
             opts,
         };
         self.map[i] = cell;
+
         // FabGL sets the canvas's options only if the line's double width
         // makes them differ from the current ones, and draws with whatever
         // else the canvas has (which the VDU processor may have changed).
@@ -1896,6 +1969,7 @@ impl Terminal {
         if differ {
             host.canvas().glyph = opts;
         }
+
         let fw = i32::from(self.font.width) * if opts.double_width != 0 { 2 } else { 1 };
         let x = (self.cursor_x - 1) * fw;
         let y = (self.cursor_y - 1) * i32::from(self.font.height);
@@ -1903,9 +1977,11 @@ impl Terminal {
         if differ {
             host.canvas().glyph = self.opts;
         }
+
         if self.opts.blink {
             self.prev_blinking_text_enabled = true;
         }
+
         if self.cursor_x == self.columns {
             self.past_last_col = true;
         } else {
@@ -1919,6 +1995,7 @@ impl Terminal {
         let cw = self.char_width_at(row);
         let fh = i32::from(self.font.height);
         let x2 = cw * self.columns_at(row) - 1;
+
         self.hscroll(
             (column - 1) * cw,
             (row - 1) * fh,
@@ -1927,9 +2004,11 @@ impl Terminal {
             count * cw,
             host,
         );
+
         // FabGL sets the canvas's scrolling region to the row for this,
         // then back to the terminal's.
         self.canvas_region_screen = false;
+
         let start = self.index(1, row);
         let cols = self.columns as usize;
         let row_cells = &mut self.map[start..start + cols];
@@ -1939,6 +2018,7 @@ impl Terminal {
             row_cells[i as usize] = row_cells[i as usize - count];
             i -= 1;
         }
+
         let mut opts = self.opts;
         opts.double_width = row_cells[0].opts.double_width;
         let blank = Cell {
@@ -1947,6 +2027,7 @@ impl Terminal {
             bg: self.bg,
             opts,
         };
+
         // FabGL writes on past the end of the row, into the next.
         for c in row_cells.iter_mut().skip(column - 1).take(count) {
             *c = blank;
@@ -1958,6 +2039,7 @@ impl Terminal {
         let cw = self.char_width_at(row);
         let fh = i32::from(self.font.height);
         let x2 = cw * self.columns_at(row) - 1;
+
         self.hscroll(
             (column - 1) * cw,
             (row - 1) * fh,
@@ -1966,9 +2048,11 @@ impl Terminal {
             -count * cw,
             host,
         );
+
         // FabGL sets the canvas's scrolling region to the row for this,
         // then back to the terminal's.
         self.canvas_region_screen = false;
+
         let start = self.index(1, row);
         let cols = self.columns as usize;
         let row_cells = &mut self.map[start..start + cols];
@@ -1977,6 +2061,7 @@ impl Terminal {
         for i in 0..to_move {
             row_cells[column - 1 + i] = row_cells[column - 1 + i + count];
         }
+
         let mut opts = self.opts;
         opts.double_width = row_cells[0].opts.double_width;
         let blank = Cell {
@@ -1985,6 +2070,7 @@ impl Terminal {
             bg: self.bg,
             opts,
         };
+
         for c in row_cells.iter_mut().skip(cols - count) {
             *c = blank;
         }
@@ -1998,6 +2084,7 @@ impl Terminal {
             row += 1;
             col = 1;
         }
+
         // FabGL starts from an empty map item: character 0 in black on
         // black.
         let mut last_col_item = Cell {
@@ -2006,10 +2093,12 @@ impl Terminal {
             bg: colours::BLACK,
             opts: GlyphOptions::default(),
         };
+
         while to_move > 0 {
             if row > self.rows {
                 break;
             }
+
             let last = self.cell(self.columns, row);
             self.insert_at(col, row, 1, host);
             if row > self.cursor_y {
@@ -2017,9 +2106,11 @@ impl Terminal {
                 self.map[i] = last_col_item;
                 self.refresh(1, row, 1, row, host);
             }
+
             last_col_item = last;
             to_move -= self.columns - col;
             col = 1;
+
             if to_move > 0 && row == self.scroll_down {
                 scrolled = true;
                 self.scroll_up(host);
@@ -2028,6 +2119,7 @@ impl Terminal {
                 row += 1;
             }
         }
+
         scrolled
     }
 
@@ -2038,9 +2130,11 @@ impl Terminal {
             row += 1;
             col = 1;
         }
+
         if to_move == 0 && row <= self.rows {
             self.delete_at(col, row, 1, host);
         }
+
         while to_move > 0 && row <= self.rows {
             self.delete_at(col, row, 1, host);
             to_move -= self.columns - col;
@@ -2051,6 +2145,7 @@ impl Terminal {
                 self.map[i] = next;
                 self.refresh(self.columns, row, self.columns, row, host);
             }
+
             col = 1;
             row += 1;
         }
@@ -2074,23 +2169,27 @@ impl Terminal {
         let y1 = (y1 - 1).clamp(0, self.rows - 1);
         let x2 = (x2 - 1).clamp(0, self.columns - 1);
         let y2 = (y2 - 1).clamp(0, self.rows - 1);
+
         if c == b' ' && !selective {
             // As FabGL, at the width of the cursor's line's characters.
             let cw = self.char_width_at(self.cursor_y);
             let fh = i32::from(self.font.height);
             self.fill(x1 * cw, y1 * fh, (x2 + 1) * cw - 1, (y2 + 1) * fh - 1, host);
         }
+
         for y in y1..=y2 {
             for x in x1..=x2 {
                 let i = (y * self.columns + x) as usize;
                 if selective && self.map[i].opts.protected {
                     continue;
                 }
+
                 let double_width = if keep_double {
                     self.map[i].opts.double_width
                 } else {
                     0
                 };
+
                 self.map[i] = Cell {
                     ch: c,
                     fg: self.fg,
@@ -2103,6 +2202,7 @@ impl Terminal {
                 };
             }
         }
+
         if c != b' ' || selective {
             self.refresh(x1 + 1, y1 + 1, x2 + 1, y2 + 1, host);
         }
@@ -2114,28 +2214,35 @@ impl Terminal {
 
     fn scroll_up<H: TermHost>(&mut self, host: &mut H) {
         let saved_down = self.scroll_down;
+
         // At the bottom row it always scrolls, even below the region.
         if self.cursor_y == self.rows {
             self.scroll_down = self.rows;
         }
+
         let fh = i32::from(self.font.height);
         self.vscroll(-fh, host);
+
         let cols = self.columns as usize;
         let top = self.index(1, self.scroll_top);
         let down = self.index(1, self.scroll_down);
         self.map.copy_within(top + cols..down + cols, top);
+
         let blank = self.blank_line();
         self.map[down..down + cols].fill(blank);
+
         self.scroll_down = saved_down;
     }
 
     fn scroll_down<H: TermHost>(&mut self, host: &mut H) {
         let fh = i32::from(self.font.height);
         self.vscroll(fh, host);
+
         let cols = self.columns as usize;
         let top = self.index(1, self.scroll_top);
         let down = self.index(1, self.scroll_down);
         self.map.copy_within(top..down, top + cols);
+
         let blank = self.blank_line();
         self.map[top..top + cols].fill(blank);
     }
@@ -2166,6 +2273,7 @@ impl Terminal {
                 self.blink_cursor(host);
             }
         }
+
         prev
     }
 
@@ -2181,6 +2289,7 @@ impl Terminal {
         let (fw, fh) = (i32::from(self.font.width), i32::from(self.font.height));
         let x = (self.cursor_x - 1) * fw;
         let y = (self.cursor_y - 1) * fh;
+
         match self.cursor_style {
             0..=2 => self.swap_rect(x, y, x + fw - 1, y + fh - 1, host),
             3..=4 => self.swap_rect(x, y + fh - 2, x + fw - 1, y + fh - 1, host),
@@ -2203,6 +2312,7 @@ impl Terminal {
                 }
             }
         }
+
         if !any {
             self.blinking_text_enabled = false;
         }
@@ -2217,6 +2327,7 @@ impl Terminal {
             if self.next_blink <= now {
                 self.next_blink = now + BLINK_PERIOD;
             }
+
             if self.input.is_empty() {
                 if self.cursor_enabled && self.cursor_blinking {
                     self.blink_cursor(host);
@@ -2226,6 +2337,7 @@ impl Terminal {
                 }
             }
         }
+
         self.next_blink
     }
 
@@ -2269,6 +2381,7 @@ impl Terminal {
         if x2 < x1 || y2 < y1 {
             return;
         }
+
         let brush = Self::actual_brush(host);
         let p = host.pixel(brush);
         host.fill_rect(
@@ -2288,9 +2401,11 @@ impl Terminal {
         let y1 = y1.clamp(0, i32::from(h) - 1);
         let x2 = x2.clamp(0, i32::from(w) - 1);
         let y2 = y2.clamp(0, i32::from(h) - 1);
+
         let c = *host.canvas();
         let pen = host.pixel(c.pen);
         let brush = host.pixel(c.brush);
+
         let mut row = vec![0u8; (x2 - x1 + 1).max(0) as usize];
         for y in y1..=y2 {
             host.read_span(x1 as u16, y as u16, &mut row);
@@ -2301,6 +2416,7 @@ impl Terminal {
                     *p = pen;
                 }
             }
+
             host.write_span(x1 as u16, y as u16, &row);
         }
     }
@@ -2310,9 +2426,11 @@ impl Terminal {
     fn canvas_region<H: TermHost>(&self, host: &mut H) -> (i32, i32, i32, i32) {
         let (w, h) = host.screen_size();
         let (w, h) = (i32::from(w), i32::from(h));
+
         if self.canvas_region_screen {
             return (0, 0, w - 1, h - 1);
         }
+
         let fh = i32::from(self.font.height);
         (
             0,
@@ -2333,6 +2451,7 @@ impl Terminal {
         if height <= 0 || width <= 0 || dy == 0 {
             return;
         }
+
         let n = dy.abs().min(height);
         if n < height {
             let (from, to) = if dy < 0 { (y1 + n, y1) } else { (y1, y1 + n) };
@@ -2340,6 +2459,7 @@ impl Terminal {
             // unspecified are the strip filled below.
             host.move_rows(from as u16, (height - n) as u16, to as u16);
         }
+
         let fill_y = if dy < 0 { y2 - n + 1 } else { y1 };
         self.fill(x1, fill_y, x2, fill_y + n - 1, host);
     }
@@ -2354,6 +2474,7 @@ impl Terminal {
         if width <= 0 || y2 < y1 || dx == 0 {
             return;
         }
+
         let n = dx.abs().min(width);
         let rows = (y2 - y1 + 1) as u16;
         if n < width {
@@ -2367,6 +2488,7 @@ impl Terminal {
                 y1 as u16,
             );
         }
+
         let fill_x = if dx < 0 { x2 - n + 1 } else { x1 };
         self.fill(fill_x, y1, fill_x + n - 1, y2, host);
     }
@@ -2387,6 +2509,7 @@ impl Terminal {
         let c = *host.canvas();
         let (sw, sh) = host.screen_size();
         let font = &self.font;
+
         draw_glyph(
             host,
             &GlyphDraw {
@@ -2468,9 +2591,11 @@ pub(crate) fn draw_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: impl Fn
     if x > clip_x2 || y > clip_y2 {
         return;
     }
+
     let (width, height) = (i32::from(g.width), i32::from(g.height));
     let row_bytes = usize::from(g.width).div_ceil(8);
     let o = g.opts;
+
     // Double height halves: each glyph row twice.
     let src_row = |r: i32| -> i32 {
         match o.double_width {
@@ -2479,28 +2604,34 @@ pub(crate) fn draw_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: impl Fn
             _ => r,
         }
     };
+
     let mut skew = 0;
     let (skew_h1, skew_h2) = (height / 3, height / 3 * 2);
     if o.italic {
         skew = 2;
     }
+
     let mut x_count = width;
     if x + x_count + skew > clip_x2 + 1 {
         x_count = clip_x2 + 1 - x - skew;
     }
     let y_count = height.min(clip_y2 + 1 - y);
+
     let (mut pen, mut brush) = (g.pen, g.brush);
     if o.invert ^ g.swap {
         std::mem::swap(&mut pen, &mut brush);
     }
+
     if o.reduce_luminosity {
         for c in &mut pen {
             *c = (*c).min(128);
         }
     }
+
     let pen_p = host.pixel(pen);
     let brush_p = host.pixel(brush);
     let bold_p = host.pixel([pen[0] / 2 + 1, pen[1] / 2 + 1, pen[2] / 2 + 1]);
+
     // The span of the row drawn: up to two pixels' skew and double width.
     let span_w = ((width * if o.double_width != 0 { 2 } else { 1 }) + skew)
         .min(clip_x2 + 1 - x)
@@ -2514,6 +2645,7 @@ pub(crate) fn draw_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: impl Fn
             }
             continue;
         }
+
         host.read_span(x as u16, dest_y as u16, &mut row);
         let set = |ax: i32, p: u8, row: &mut Vec<u8>| {
             if ax >= clip_x1
@@ -2522,6 +2654,7 @@ pub(crate) fn draw_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: impl Fn
                 *px = p;
             }
         };
+
         let mut prev_set = false;
         if o.underline && r == height - 1 {
             let mut ax = x + skew;
@@ -2529,6 +2662,7 @@ pub(crate) fn draw_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: impl Fn
                 if ax > clip_x2 {
                     break;
                 }
+
                 let p = if o.blank { brush_p } else { pen_p };
                 set(ax, p, &mut row);
                 if o.double_width != 0 {
@@ -2538,6 +2672,7 @@ pub(crate) fn draw_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: impl Fn
                     }
                     set(ax, p, &mut row);
                 }
+
                 ax += 1;
             }
         } else {
@@ -2547,8 +2682,10 @@ pub(crate) fn draw_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: impl Fn
                 if ax > clip_x2 {
                     break;
                 }
+
                 let gx = gx as usize;
                 let bits = byte(sr * row_bytes + (gx >> 3));
+
                 if (bits << (gx & 7)) & 0x80 != 0 && !o.blank {
                     set(ax, pen_p, &mut row);
                     prev_set = true;
@@ -2561,6 +2698,7 @@ pub(crate) fn draw_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: impl Fn
                 } else {
                     prev_set = false;
                 }
+
                 if o.double_width != 0 {
                     ax += 1;
                     if ax > clip_x2 {
@@ -2572,9 +2710,11 @@ pub(crate) fn draw_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: impl Fn
                         set(ax, pen_p, &mut row);
                     }
                 }
+
                 ax += 1;
             }
         }
+
         host.write_span(x as u16, dest_y as u16, &row);
         if o.italic && (r == skew_h1 || r == skew_h2) {
             skew -= 1;

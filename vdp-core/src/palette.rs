@@ -44,6 +44,7 @@ impl Palette {
             hardware: [Rgb222::BLACK; 16],
             to_pixel: [0; 64],
         };
+
         p.restore();
         p
     }
@@ -60,9 +61,11 @@ impl Palette {
                 return;
             }
         };
+
         for (i, c) in self.logical.iter_mut().enumerate() {
             *c = Rgb222::new(defaults[i % defaults.len()]);
         }
+
         self.hardware.copy_from_slice(&self.logical[..16]);
         self.update_lookup();
     }
@@ -110,10 +113,12 @@ impl Palette {
     pub fn set(&mut self, l: u8, colour: Rgb222) -> u8 {
         let l = l & (self.colours - 1);
         self.logical[usize::from(l)] = colour;
+
         if self.is_paletted() {
             self.hardware[usize::from(l)] = colour;
         }
         self.update_lookup();
+
         l
     }
 
@@ -149,10 +154,12 @@ impl Palette {
             }
             return;
         }
+
         let hardware: Vec<[f64; 3]> = self.hardware().iter().map(|&c| hsv(c)).collect();
         for (i, p) in self.to_pixel.iter_mut().enumerate() {
             let [h1, s1, v1] = hsv(Rgb222::new(i as u8));
             let mut best = (0, i32::MAX);
+
             for (idx, &[h2, s2, v2]) in hardware.iter().enumerate() {
                 let (ah, as_, av) = (h1 - h2, s1 - s2, v1 - v2);
                 // FabGL keeps the distance in an int: truncated.
@@ -173,9 +180,11 @@ impl Palette {
 fn hsv(c: Rgb222) -> [f64; 3] {
     let (r, g, b) = c.levels();
     let (r, g, b) = (f64::from(r) / 3.0, f64::from(g) / 3.0, f64::from(b) / 3.0);
+
     let cmax = r.max(g).max(b);
     let cmin = r.min(g).min(b);
     let diff = cmax - cmin;
+
     let h = if cmax == cmin {
         0.0
     } else if cmax == r {
@@ -185,11 +194,13 @@ fn hsv(c: Rgb222) -> [f64; 3] {
     } else {
         (60.0 * ((r - g) / diff) + 240.0) % 360.0
     };
+
     let s = if cmax == 0.0 {
         0.0
     } else {
         diff / cmax * 100.0
     };
+
     [h, s, cmax * 100.0]
 }
 
@@ -204,6 +215,7 @@ mod tests {
         assert_eq!(p.entry(5), Rgb222::new(0x30));
         assert_eq!(p.colour(7), Rgb222::new(0x3F)); // 7 % 4 = 3
         assert_eq!(p.hardware().len(), 4);
+
         assert!(Palette::new(64).hardware().is_empty());
     }
 
@@ -232,6 +244,7 @@ mod tests {
         assert_eq!(p.pixel(Rgb222::new(0x01)), 0);
         assert_eq!(p.pixel(Rgb222::new(0x15)), 0); // dark grey
         assert_eq!(p.pixel(Rgb222::new(0x2A)), 1); // light grey
+
         // 4 colours (black, red, yellow, white): green is nearer yellow.
         let p = Palette::new(4);
         assert_eq!(p.pixel(Rgb222::new(0x0C)), 2);
@@ -244,9 +257,11 @@ mod tests {
         assert_eq!(p.set(17, Rgb222::new(0x3F)), 1); // wraps to 1
         assert_eq!(p.colour(1), Rgb222::new(0x3F));
         assert_eq!(p.pixel_colour(1), Rgb222::new(0x3F));
+
         // White is now at 1 and 15: exact matches take the first.
         assert_eq!(p.pixel(Rgb222::new(0x3F)), 1);
         assert_eq!(p.index_of(Rgb222::new(0x3F)), 1);
+
         p.restore();
         assert_eq!(p.colour(1), Rgb222::new(0x20));
     }
@@ -257,12 +272,15 @@ mod tests {
         p.set_hardware(5, Rgb222::new(0x0C)); // wraps to 1
         assert_eq!(p.hardware()[1], Rgb222::new(0x0C));
         assert_eq!(p.pixel_colour(1), Rgb222::new(0x0C));
+
         // Logical colour and lookup are as they were.
         assert_eq!(p.colour(1), Rgb222::new(0x30));
         assert_eq!(p.pixel(Rgb222::new(0x30)), 1);
+
         // The next VDU 19 rebuilds the lookup from the hardware palette.
         p.set(2, Rgb222::new(0x3C));
         assert_eq!(p.pixel(Rgb222::new(0x0C)), 1);
+
         p.restore();
         assert_eq!(p.hardware()[1], Rgb222::new(0x30));
     }

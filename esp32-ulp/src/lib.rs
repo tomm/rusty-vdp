@@ -136,6 +136,7 @@ impl Asm {
         if self.labels.insert(name.clone(), self.slots.len()).is_some() {
             self.errors.push(Error::DuplicateLabel(name));
         }
+
         self
     }
 
@@ -149,6 +150,7 @@ impl Asm {
             self.errors.push(Error::BadRegister(addr));
             return 0;
         }
+
         (addr - RTC_PERIPH_BASE) / 4
     }
 
@@ -208,6 +210,7 @@ impl Asm {
                 OP_ALU << 28 | SUB_ALU_IMM << 25 | (op as u32) << 21 | u32::from(imm) << 4
             }
         };
+
         self.word(w | (s as u32) << 2 | d as u32)
     }
 
@@ -264,19 +267,23 @@ impl Asm {
         if let Some(e) = self.errors.first() {
             return Err(e.clone());
         }
+
         let target = |l: &str| {
             self.labels
                 .get(l)
                 .copied()
                 .ok_or_else(|| Error::UnknownLabel(l.into()))
         };
+
         let relative = |pc: usize, l: &str| -> Result<u32, Error> {
             let off = target(l)? as i64 - pc as i64;
             if off.abs() > 127 {
                 return Err(Error::OutOfRange(l.into()));
             }
+
             Ok(u32::from(off < 0) << 24 | (off.unsigned_abs() as u32) << 17)
         };
+
         self.slots
             .iter()
             .enumerate()
@@ -288,6 +295,7 @@ impl Asm {
                         if t >= 2048 {
                             return Err(Error::OutOfRange(l.clone()));
                         }
+
                         OP_BRANCH << 28 | SUB_JUMP << 25 | (t as u32) << 2
                     }
                     Slot::JumpR(l, thr, cond) => {
@@ -329,6 +337,7 @@ mod tests {
             .halt()
             .label("skip")
             .wake();
+
         assert_eq!(
             a.assemble().unwrap(),
             [
@@ -356,6 +365,7 @@ mod tests {
             .jumps("top", 250, StageCond::Ge)
             .jump("top");
         let w = a.assemble().unwrap();
+
         assert_eq!(w[0], 1 << 28 | 22 << 23 | 22 << 18 | 1 << 10 | 0x104);
         assert_eq!(w[1], 2 << 28 | 23 << 23 | 23 << 18 | 0x109);
         // Backwards by 2: sign bit set.
@@ -368,9 +378,11 @@ mod tests {
         let mut a = Asm::new();
         a.jump("nowhere");
         assert_eq!(a.assemble(), Err(Error::UnknownLabel("nowhere".into())));
+
         let mut a = Asm::new();
         a.reg_rd(0x3FF4_4000, 0, 0);
         assert_eq!(a.assemble(), Err(Error::BadRegister(0x3FF4_4000)));
+
         let mut a = Asm::new();
         a.label("far");
         for _ in 0..200 {

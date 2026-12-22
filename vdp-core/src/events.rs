@@ -29,6 +29,7 @@ impl<H: Hal> RustyVdp<H> {
                 Event::Mouse => self.send_mouse_packet(),
                 Event::Keyboard => self.send_keyboard_packet(),
             }
+
             self.events.remove(0);
         }
     }

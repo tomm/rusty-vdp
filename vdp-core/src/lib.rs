@@ -508,6 +508,7 @@ impl<H: Hal> RustyVdp<H> {
     /// Create a VDP on an already initialised HAL.
     pub fn with_hal(hal: H) -> Self {
         let rtc = rtc::Rtc::new(hal.uptime(), hal.wall_clock());
+
         Self {
             hal,
             initialised: false,
@@ -631,11 +632,14 @@ impl<H: Hal> RustyVdp<H> {
     pub fn boot_in_mode(&mut self, mode: VideoMode) {
         self.hal.audio_start(self.audio.clone());
         self.update_keyboard_state();
+
         if let Err(e) = self.set_mode(mode) {
             debug_log!(self, "boot: cannot set startup mode: {:?}\n\r", e);
         }
+
         let (w, h) = (self.mode.info.width, self.mode.info.height);
         self.reset_mouse_positioner(w, h);
+
         self.write_vdu(boot_banner().as_bytes());
     }
 
@@ -653,23 +657,29 @@ impl<H: Hal> RustyVdp<H> {
         // What sprites saved belongs to the old screen.
         self.hide_sprites();
         self.hal.video_set_mode(&mode)?;
+
         // Frames so far were at the old mode's rate.
         self.set_frame_counter(self.frame_counter());
         self.mode = mode;
+
         // FabGL's paint state starts again (`resetPaintState`), then
         // agon-vdp's text overwrites.
         self.fabgl_canvas = terminal::FabCanvas::default();
+
         self.palette = Palette::new(mode.info.colours);
         self.start_teletext(&mode);
         self.reset_copper();
         self.update_hardware_palette();
+
         self.reset_all_contexts();
         self.reset_context();
+
         self.clear_screen();
         if mode.double_buffered {
             self.hal.video_swap_buffers();
             self.clear_screen();
         }
+
         self.resend_hw_sprites();
         Ok(())
     }
@@ -723,6 +733,7 @@ impl<H: Hal> RustyVdp<H> {
                 }
             }
         }
+
         self.send_mode_information();
     }
 
@@ -737,45 +748,58 @@ impl<H: Hal> RustyVdp<H> {
         if self.process_terminal() {
             return;
         }
+
         // Mouse and keyboard packets asked for by the last command.
         self.process_event_queue();
+
         // Keys typed on DBGSerial in console mode, as agon-vdp's
         // `handleKeyboardAndMouse`.
         while self.poll_console() {}
+
         if !self.processor_active() {
             self.process_paused();
             return;
         }
+
         if let Some(input) = self.pending_input.pop_front() {
             self.handle_user_input(input);
             return;
         }
+
         // A byte peeked at (and so already read) comes first.
         if let Some(c) = self.injected.pop_front() {
             self.vdu_command(c);
             return;
         }
+
         let now = Instant::now();
         let mut timeout = COMMS_TIMEOUT;
+
         if let Some(t) = self.cursor_deadline(now) {
             timeout = timeout.min(t);
         }
+
         if self.cursor_flash.drawn.is_none() {
             timeout = timeout.min(CURSOR_IDLE);
         }
+
         if let Some(t) = self.vsync_deadline(now) {
             timeout = timeout.min(t);
         }
+
         if self.console_mode {
             timeout = timeout.min(CONSOLE_POLL);
         }
+
         if let Some(t) = self.idle_deadline(now) {
             timeout = timeout.min(t);
         }
+
         // A suspended terminal's cursor goes on blinking.
         if let Some(t) = self.terminal_deadline(now) {
             timeout = timeout.min(t);
         }
+
         // A byte already read comes back at once: `now` will do for when
         // it arrived, and saves reading the clock again (about 2us).
         let ready = self.hal.serial_ready();
@@ -786,6 +810,7 @@ impl<H: Hal> RustyVdp<H> {
                 self.hide_cursor();
                 self.vdu_command(c);
                 self.process_event_queue();
+
                 // Sprites come back once a frame while drawing goes on.
                 let frame = self.frame_duration();
                 self.show_sprites_after(frame);
@@ -795,6 +820,7 @@ impl<H: Hal> RustyVdp<H> {
                 // Output sent to a buffer at the top level goes back to MOS
                 // once it is quiet.
                 self.output = self.original_output.clone();
+
                 let now = Instant::now();
                 self.idle(now);
                 self.show_sprites();
@@ -812,6 +838,7 @@ impl<H: Hal> RustyVdp<H> {
             self.next_vsync = now;
             return None;
         }
+
         if now >= self.next_vsync {
             let frame = self.frame_duration();
             self.next_vsync += frame;
@@ -820,6 +847,7 @@ impl<H: Hal> RustyVdp<H> {
             }
             self.call_callbacks(CALLBACK_VSYNC);
         }
+
         Some(self.next_vsync.saturating_duration_since(Instant::now()))
     }
 
@@ -834,9 +862,11 @@ impl<H: Hal> RustyVdp<H> {
             Input::Serial(b) => return Some(b),
             input => self.pending_input.push_back(input),
         }
+
         if timeout.is_zero() {
             return None;
         }
+
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -844,6 +874,7 @@ impl<H: Hal> RustyVdp<H> {
                 Input::Serial(b) => return Some(b),
                 input => self.pending_input.push_back(input),
             }
+
             if left.is_zero() {
                 return None;
             }
@@ -858,6 +889,7 @@ impl<H: Hal> RustyVdp<H> {
         while let Some(c) = self.injected.pop_front() {
             self.vdu_command(c);
         }
+
         self.process_event_queue();
         self.show_sprites();
     }
@@ -885,9 +917,11 @@ impl<H: Hal> RustyVdp<H> {
         if let Some(stream) = &mut self.input {
             return stream.read();
         }
+
         if let Some(b) = self.injected.pop_front() {
             return Some(b);
         }
+
         self.read_serial(COMMS_TIMEOUT)
     }
 
@@ -905,6 +939,7 @@ impl<H: Hal> RustyVdp<H> {
                     continue;
                 }
             }
+
             match self.read_arg_t().or_else(|| self.read_arg_t()) {
                 Some(b) => {
                     buf[filled] = b;
@@ -913,6 +948,7 @@ impl<H: Hal> RustyVdp<H> {
                 None => break,
             }
         }
+
         self.push_echo_slice(&buf[..filled]);
         buf.len() - filled
     }
@@ -926,9 +962,11 @@ impl<H: Hal> RustyVdp<H> {
             stream.seek(here);
             return b;
         }
+
         if let Some(&b) = self.injected.front() {
             return Some(b);
         }
+
         let b = self.read_serial(timeout)?;
         self.injected.push_front(b);
         Some(b)
@@ -940,6 +978,7 @@ impl<H: Hal> RustyVdp<H> {
             //debug_log!(self, "sendGeneralPoll: Timeout\n\r");
             return;
         };
+
         self.set_vdp_variable(vdp_variables::VDPVAR_GENERALPOLL_BYTE, u16::from(b));
         self.send_packet(PACKET_GP, &[b]);
         self.initialised = true;
@@ -969,11 +1008,13 @@ impl<H: Hal> RustyVdp<H> {
             debug_log!(self, "send_packet: Skipping packet 0x{:02X}\n\r", code);
             return;
         }
+
         let len = u8::try_from(data.len()).expect("VDP packet too long");
         let mut packet = Vec::with_capacity(2 + data.len());
         packet.push(code | PACKET_FLAG);
         packet.push(len);
         packet.extend_from_slice(data);
+
         match &self.output {
             Output::Serial => self.hal.vdp_serial_write(&packet),
             Output::Discard => {}
@@ -983,6 +1024,7 @@ impl<H: Hal> RustyVdp<H> {
                 }
             }
         }
+
         self.call_callbacks(CALLBACK_SENT_VDPP | u16::from(code));
     }
 }
@@ -1184,11 +1226,13 @@ pub(crate) mod tests {
             {
                 self.dbg_rx.extend(peer.idle());
             }
+
             let b = self.dbg_rx.pop_front();
             if b.is_none() {
                 // Timed loops (flushing DBGSerial) need not spin.
                 std::thread::sleep(timeout.min(Duration::from_millis(1)));
             }
+
             b
         }
 
@@ -1196,6 +1240,7 @@ pub(crate) mod tests {
             if !self.ota_supported {
                 return Err(ESP_ERR_NOT_SUPPORTED);
             }
+
             self.ota_written.clear();
             Ok(())
         }
@@ -1241,6 +1286,7 @@ pub(crate) mod tests {
             for (dst, src) in buf.iter_mut().zip(self.vdp_rx.drain(..n)) {
                 *dst = src;
             }
+
             n
         }
 
@@ -1276,18 +1322,22 @@ pub(crate) mod tests {
             if self.refuse_width == Some(mode.modeline.h_visible) {
                 return Err(VideoError::OutOfMemory);
             }
+
             self.mode = Some(*mode);
             self.fb_width = mode.modeline.h_visible;
             self.fb_height = mode.modeline.v_visible;
+
             let size = usize::from(self.fb_width) * usize::from(self.fb_height);
             let count = if mode.double_buffered { 2 } else { 1 };
             self.buffers = vec![vec![0; size]; count];
             self.drawing = 0;
+
             self.hw_palette = if mode.info.colours < 64 {
                 vec![Rgb222::BLACK; usize::from(mode.info.colours)]
             } else {
                 Vec::new()
             };
+
             self.bands.clear();
             self.hw_sprites.clear();
             Ok(())
@@ -1304,6 +1354,7 @@ pub(crate) mod tests {
             for b in bands {
                 assert_eq!(b.palette.len(), self.hw_palette.len(), "palette size");
             }
+
             self.bands = bands
                 .iter()
                 .map(|b| (b.end_row, b.palette.to_vec()))
@@ -1326,9 +1377,11 @@ pub(crate) mod tests {
                     .all(|&p| self.hw_palette.is_empty() || usize::from(p) < self.hw_palette.len()),
                 "pixel value out of range"
             );
+
             if y >= self.fb_height {
                 return;
             }
+
             let row = self.row(y);
             for (i, &p) in pixels.iter().enumerate() {
                 if let Some(d) = row.get_mut(usize::from(x) + i) {
@@ -1341,6 +1394,7 @@ pub(crate) mod tests {
             if y >= self.fb_height {
                 return;
             }
+
             let row = self.row(y);
             for (i, p) in pixels.iter_mut().enumerate() {
                 if let Some(&s) = row.get(usize::from(x) + i) {
@@ -1355,6 +1409,7 @@ pub(crate) mod tests {
                 x + w <= self.fb_width && y + h <= self.fb_height,
                 "unclipped rect"
             );
+
             for row in y..y + h {
                 self.video_write_span(x, row, &vec![pixel; usize::from(w)]);
             }
@@ -1365,6 +1420,7 @@ pub(crate) mod tests {
                 x + w <= self.fb_width && y + h <= self.fb_height,
                 "unclipped rect"
             );
+
             for row in y..y + h {
                 for p in &mut self.row(row)[usize::from(x)..usize::from(x + w)] {
                     *p ^= pixel;
@@ -1382,12 +1438,14 @@ pub(crate) mod tests {
                 "unclipped row move"
             );
             self.row_moves += 1;
+
             // As agon-hal: rotate the span, leaving the uncovered rows
             // holding what the move covered.
             let w = usize::from(width);
             let (lo, hi) = (sy.min(dy), sy.max(dy) + h);
             let span = &mut self.buffers[self.drawing][usize::from(lo) * w..usize::from(hi) * w];
             let d = usize::from(sy.abs_diff(dy)) * w;
+
             if dy > sy {
                 span.rotate_right(d);
             } else {
@@ -1400,9 +1458,11 @@ pub(crate) mod tests {
                 sx.max(dx) + w <= self.fb_width && sy.max(dy) + h <= self.fb_height,
                 "unclipped copy"
             );
+
             let copy: Vec<Vec<u8>> = (sy..sy + h)
                 .map(|row| self.row(row)[usize::from(sx)..usize::from(sx + w)].to_vec())
                 .collect();
+
             for (i, line) in copy.iter().enumerate() {
                 self.video_write_span(dx, dy + i as u16, line);
             }
@@ -1426,6 +1486,7 @@ pub(crate) mod tests {
                                 }
                             }
                         }
+
                         (0x20u8..0x7f)
                             .find(|&c| font::AGON_FONT[usize::from(c)] == cell)
                             .map_or('?', char::from)
@@ -1487,6 +1548,7 @@ pub(crate) mod tests {
         let mut vdp = vdp_with_input(&[65, 66, 23, 0, 0x80, 1]);
         vdp.wait_ez80();
         assert!(vdp.is_initialised());
+
         let mut expected = vec![0x80, 1, 1];
         expected.extend_from_slice(&MODE_0_PACKET);
         assert_eq!(vdp.hal().vdp_tx, expected);
@@ -1513,6 +1575,7 @@ pub(crate) mod tests {
         let mut vdp = vdp_with_input(&[23, 0, 0x80, 1, 23, 0, 0x80, 7]);
         vdp.wait_ez80();
         vdp.hal().vdp_tx.clear();
+
         vdp.process_next();
         assert_eq!(vdp.hal().vdp_tx, [0x80, 1, 7]);
     }
@@ -1523,6 +1586,7 @@ pub(crate) mod tests {
         for _ in 0..4 {
             vdp.process_next();
         }
+
         assert!(vdp.hal().vdp_tx.is_empty());
         assert!(!vdp.is_initialised());
     }
@@ -1533,18 +1597,22 @@ pub(crate) mod tests {
         vdp.hal().video_set_mode(&VideoMode::MODE_0).unwrap();
         vdp.hal().buffers[0].fill(0x0f);
         vdp.boot();
+
         assert_eq!(vdp.hal().mode, Some(VideoMode::MODE_0));
         assert_eq!(vdp.mode().info.mode, 0);
         assert_eq!(vdp.hal().framebuffer().len(), 640 * 480);
+
         let text = text(&mut vdp);
         assert_eq!(text[0], boot_banner().trim_end());
         assert!(text[1..].iter().all(|l| l.is_empty()));
+
         // Below the banner, everything is black.
         assert!(
             vdp.hal().framebuffer()[640 * 8..]
                 .iter()
                 .all(|&p| p == Rgb222::BLACK)
         );
+
         assert_eq!(vdp.text().cursor, (0, 8));
     }
 
@@ -1555,6 +1623,7 @@ pub(crate) mod tests {
         // 'H' = 0x66,0x66,0x66,0x7e,...: pixel (1,0) is ink, (0,0) paper.
         assert_eq!(vdp.hal().pixel(1, 0), Rgb222::WHITE);
         assert_eq!(vdp.hal().pixel(0, 0), Rgb222::BLACK);
+
         // Logical 1 (dark red) on logical 132 - 128 = 4 (dark blue).
         vdp.write_vdu(&[17, 1, 17, 132, 30, b'H']);
         assert_eq!(vdp.hal().pixel(1, 0), Rgb222::new(0x20));
@@ -1564,6 +1633,7 @@ pub(crate) mod tests {
             screen_text(vdp.hal(), Rgb222::new(0x02))[0].chars().next(),
             Some('H')
         );
+
         // VDU 20 resets to white on black.
         vdp.write_vdu(&[20, 30, b'H']);
         assert_eq!(text(&mut vdp)[0], "Hi");
@@ -1573,12 +1643,14 @@ pub(crate) mod tests {
     fn cls_fills_with_background_and_homes() {
         let mut vdp = booted_vdp(&[]);
         vdp.write_vdu(&[31, 5, 5, 17, 129, 12]);
+
         assert!(
             vdp.hal()
                 .framebuffer()
                 .iter()
                 .all(|&p| p == Rgb222::new(0x20))
         );
+
         assert_eq!(vdp.text().cursor, (0, 0));
     }
 
@@ -1587,18 +1659,25 @@ pub(crate) mod tests {
         let mut vdp = booted_vdp(&[]);
         vdp.write_vdu(&[31, 10, 3]); // TAB(10, 3)
         assert_eq!(vdp.text().cursor, (80, 24));
+
         vdp.write_vdu(&[8, 8, 11, 9, 10, 10]);
         assert_eq!(vdp.text().cursor, (72, 32));
+
         vdp.write_vdu(&[13]);
         assert_eq!(vdp.text().cursor, (0, 32));
+
         vdp.write_vdu(&[8]); // Left from column 0: end of the line above.
         assert_eq!(vdp.text().cursor, (312, 24));
+
         vdp.write_vdu(&[9]); // Right off the end: start of the next line.
         assert_eq!(vdp.text().cursor, (0, 32));
+
         vdp.write_vdu(&[30]);
         assert_eq!(vdp.text().cursor, (0, 0));
+
         vdp.write_vdu(&[31, 40, 0]); // Off screen: ignored.
         assert_eq!(vdp.text().cursor, (0, 0));
+
         vdp.write_vdu(b"AB\x7fC");
         assert_eq!(text(&mut vdp)[0], "AC");
     }
@@ -1608,13 +1687,16 @@ pub(crate) mod tests {
         let mut vdp = booted_vdp(&[]);
         let long: Vec<u8> = (0..45).map(|i| b'a' + (i % 26) as u8).collect();
         vdp.write_vdu(&long);
+
         let t = text(&mut vdp);
         assert_eq!(t[0], "abcdefghijklmnopqrstuvwxyzabcdefghijklmn");
         assert_eq!(t[1], "opqrs");
+
         vdp.write_vdu(&[12]);
         for i in 0..31u8 {
             vdp.write_vdu(format!("line {i}\n\r").as_bytes());
         }
+
         let t = text(&mut vdp);
         // 31 lines plus the newline after the last scrolled twice.
         assert_eq!(t[0], "line 2");
@@ -1627,9 +1709,11 @@ pub(crate) mod tests {
     fn text_viewport_clips_scrolls_and_sizes_mode_packet() {
         let mut vdp = booted_vdp(&[]);
         vdp.write_vdu(&[17, 130, 12, 20]); // Green screen, then white on black.
+
         // VDU 28, left 2, bottom 4, right 11, top 3: 10x2 characters.
         vdp.write_vdu(&[28, 2, 4, 11, 3]);
         assert_eq!(vdp.hal().vdp_tx, [0x86, 8, 64, 1, 240, 0, 10, 2, 64, 8]);
+
         vdp.write_vdu(b"0123456789ABCDEFGHIJ++");
         // Black paper inside the viewport; outside, solid green reads as `?`.
         let t = text(&mut vdp);
@@ -1637,6 +1721,7 @@ pub(crate) mod tests {
         assert_eq!(t[3], format!("??ABCDEFGHIJ{solid}"));
         assert_eq!(t[4], format!("??++        {solid}"));
         assert_eq!(t[5], "?".repeat(40));
+
         // VDU 26 restores the full screen.
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[26]);
@@ -1648,13 +1733,16 @@ pub(crate) mod tests {
         let mut vdp = booted_vdp(&[]);
         vdp.write_vdu(b"A");
         assert_eq!(vdp.hal().pixel(8, 0), Rgb222::BLACK);
+
         vdp.process_next(); // Nothing to read: idle, so the cursor shows.
         assert_eq!(vdp.hal().pixel(8, 0), Rgb222::WHITE);
         assert_eq!(vdp.hal().pixel(15, 7), Rgb222::WHITE);
+
         // Half a flash later it is gone.
         vdp.cursor_flash.since -= text::CURSOR_PHASE;
         vdp.process_next();
         assert_eq!(vdp.hal().pixel(8, 0), Rgb222::BLACK);
+
         // Visible again, then output takes it off before drawing.
         vdp.cursor_flash.since -= text::CURSOR_PHASE;
         vdp.process_next();
@@ -1662,6 +1750,7 @@ pub(crate) mod tests {
         vdp.hal().vdp_rx.extend(b"B");
         vdp.process_next();
         assert_eq!(text(&mut vdp)[0], "AB");
+
         // VDU 23, 1, 0 turns it off.
         vdp.hal().vdp_rx.extend([23, 1, 0]);
         vdp.process_next();
@@ -1675,6 +1764,7 @@ pub(crate) mod tests {
         for _ in 0..3 {
             vdp.process_next();
         }
+
         let mut expected = MODE_8_PACKET.to_vec();
         expected.extend([0x82, 2, 3, 4]);
         assert_eq!(vdp.hal().vdp_tx, expected);
@@ -1688,6 +1778,7 @@ pub(crate) mod tests {
             vdp.process_next();
         }
         assert_eq!(text(&mut vdp)[0], "OK");
+
         // Check key (left shift) is answered with its state: up.
         assert_eq!(vdp.hal().vdp_tx, [0x81, 4, 0, 0, 117, 0]);
     }
@@ -1710,6 +1801,7 @@ pub(crate) mod tests {
         assert_eq!(vdp.text().cursor, (0, 0));
         assert_eq!(vdp.text().fg, Rgb222::WHITE);
         assert!(text(&mut vdp).iter().all(|l| l.is_empty()));
+
         // Modes that do not exist reset the current one.
         for mode in [31, 128] {
             vdp.hal().vdp_tx.clear();
@@ -1725,6 +1817,7 @@ pub(crate) mod tests {
         let mut vdp = booted_vdp(&[]);
         vdp.write_vdu(&[22, 7]);
         vdp.hal().vdp_tx.clear();
+
         vdp
     }
 
@@ -1740,8 +1833,10 @@ pub(crate) mod tests {
         // 640x480, 40x25 characters of 16x19, 16 colours.
         assert_eq!(vdp.hal().vdp_tx, [0x86, 8, 128, 2, 224, 1, 40, 25, 16, 7]);
         assert_eq!(vdp.text().font_size(), (16, 19));
+
         let red = Rgb222::new(0x30);
         let blue = Rgb222::new(0x03);
+
         // Red text, then blue graphics on a new (blue) background.
         vdp.write_vdu(b"\x81Hello\r\n\x94\x9d\xff");
         assert!(cell_has(&mut vdp, 1, 0, red));
@@ -1749,10 +1844,12 @@ pub(crate) mod tests {
         assert!(cell_has(&mut vdp, 1, 1, blue));
         assert!(cell_has(&mut vdp, 2, 1, blue));
         assert_eq!(vdp.text().cursor, (3 * 16, 19));
+
         // Characters read back are the bytes written.
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[23, 0, 0x83, 0, 0, 0, 0, 23, 0, 0x83, 1, 0, 0, 0]);
         assert_eq!(vdp.hal().vdp_tx, [0x83, 1, 0x81, 0x83, 1, b'H']);
+
         // Colours and plotting are ignored; CLS clears the page.
         vdp.write_vdu(&[17, 129, 18, 0, 1, 25, 0x65, 0, 0, 0, 0, 12]);
         assert_eq!(vdp.text().bg, Rgb222::BLACK);
@@ -1760,9 +1857,11 @@ pub(crate) mod tests {
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[23, 0, 0x83, 1, 0, 0, 0]);
         assert_eq!(vdp.hal().vdp_tx, [0x83, 1, b' ']);
+
         // Fonts cannot be selected.
         vdp.write_vdu(&[23, 0, 0x95, 0, 0, 0, 0]);
         assert_eq!(vdp.text().font_size(), (16, 19));
+
         // Back to another mode.
         vdp.write_vdu(&[22, 8]);
         assert_eq!(vdp.text().font_size(), (8, 8));
@@ -1774,21 +1873,26 @@ pub(crate) mod tests {
     fn teletext_scrolls_and_windows() {
         let mut vdp = teletext_vdp();
         let green = Rgb222::new(0x0c);
+
         vdp.write_vdu(&[31, 0, 24, 0x82, b'A']);
         assert!(cell_has(&mut vdp, 1, 24, green));
+
         vdp.write_vdu(b"\r\n");
         assert!(cell_has(&mut vdp, 1, 23, green));
         assert!(!cell_has(&mut vdp, 1, 24, green));
+
         // A window: CLS clears only it, and the page outside it stays.
         vdp.write_vdu(&[31, 0, 0, 0x82, b'B', b'C', 28, 2, 5, 10, 0, 12]);
         assert!(cell_has(&mut vdp, 1, 0, green));
         assert!(!cell_has(&mut vdp, 2, 0, green));
         assert!(cell_has(&mut vdp, 1, 23, green));
+
         // Text in the window wraps within it.
         vdp.write_vdu(b"0123456789");
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[23, 0, 0x83, 2, 0, 1, 0]);
         assert_eq!(vdp.hal().vdp_tx, [0x83, 1, b'9']);
+
         // VDU 26 makes the window the whole page again.
         vdp.write_vdu(&[26, 12]);
         assert!(!cell_has(&mut vdp, 1, 0, green));
@@ -1799,26 +1903,32 @@ pub(crate) mod tests {
         let mut vdp = booted_vdp(&[]);
         vdp.write_vdu(&[22, 1]); // 640x480, 4 colours
         assert_eq!(vdp.hal().vdp_tx, [0x86, 8, 128, 2, 224, 1, 80, 60, 4, 1]);
+
         let hal = vdp.hal();
         assert_eq!(hal.fb_width, 640);
         let expected: Vec<Rgb222> = [0x00, 0x30, 0x3C, 0x3F].map(Rgb222::new).to_vec();
         assert_eq!(hal.hw_palette, expected);
+
         // White on black: logical 15 % 4 = 3.
         vdp.write_vdu(b"H");
         assert_eq!(vdp.hal().buffers[0][1], 3);
         assert_eq!(vdp.hal().pixel(1, 0), Rgb222::WHITE);
+
         // Colours wrap: 17, 5 is logical 1 (red), 17, 134 background 2.
         vdp.write_vdu(&[17, 5, 17, 134, b'H']);
         assert_eq!(vdp.text().fg_index, 1);
         assert_eq!(vdp.hal().buffers[0][8 + 1], 1);
         assert_eq!(vdp.hal().buffers[0][8], 2);
+
         // A colour not in the palette is drawn in the nearest one: green
         // (VDU 19 to it) on yellow.
         vdp.write_vdu(&[19, 1, 0x0C, 0, 0, 0]);
         assert_eq!(vdp.hal().hw_palette[1], Rgb222::new(0x0C));
+
         // Already-drawn pixels change colour; the text colour follows.
         assert_eq!(vdp.hal().pixel(9, 0), Rgb222::new(0x0C));
         assert_eq!(vdp.text().fg, Rgb222::new(0x0C));
+
         // VDU 20 restores the palette, recolouring the screen, and text
         // goes back to white on black (agon-vdp's resetGraphicsPainting).
         vdp.write_vdu(&[20]);
@@ -1832,17 +1942,21 @@ pub(crate) mod tests {
     fn vdu_19_with_rgb_and_in_64_colours() {
         let mut vdp = booted_vdp(&[]);
         vdp.write_vdu(b"H");
+
         // RGB form: logical 15 = (0x40, 0x80, 0xFF) -> levels 1, 2, 3.
         vdp.write_vdu(&[19, 15, 255, 0x40, 0x80, 0xFF]);
         assert_eq!(vdp.logical_colour(15), Rgb222::new(0x1B));
         assert_eq!(vdp.text().fg, Rgb222::new(0x1B));
+
         // 64 colours are unpaletted: what is on screen keeps its colour.
         assert_eq!(vdp.hal().pixel(1, 0), Rgb222::WHITE);
         vdp.write_vdu(&[30, b'H']);
         assert_eq!(vdp.hal().pixel(1, 0), Rgb222::new(0x1B));
+
         // Physical colours above 63 (other than 255) are ignored.
         vdp.write_vdu(&[19, 15, 64, 0, 0, 0]);
         assert_eq!(vdp.logical_colour(15), Rgb222::new(0x1B));
+
         // Logical colours wrap at 64; the 0x94 request reports the change.
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[19, 64 + 2, 9, 0, 0, 0, 23, 0, 0x94, 2]);
@@ -1856,12 +1970,14 @@ pub(crate) mod tests {
         vdp.write_vdu(&[22, 2]);
         assert_eq!(vdp.mode().info.colours, 2);
         vdp.hal().vdp_tx.clear();
+
         // Logical 7 wraps to 1, white.
         vdp.write_vdu(&[23, 0, 0x94, 7, 23, 0, 0x94, 128]);
         assert_eq!(
             vdp.hal().vdp_tx,
             [0x84, 4, 0xff, 0xff, 0xff, 7, 0x84, 4, 0xff, 0xff, 0xff, 1]
         );
+
         // VDU 19 in 2 colours wraps l to 0 or 1.
         vdp.write_vdu(&[19, 2, 0x30, 0, 0, 0, b'H']);
         assert_eq!(vdp.hal().hw_palette[0], Rgb222::new(0x30));
@@ -1875,6 +1991,7 @@ pub(crate) mod tests {
         vdp.write_vdu(&[22, 136]); // 320x240, 64 colours, double buffered
         assert_eq!(vdp.hal().buffers.len(), 2);
         assert_eq!(vdp.mode().info.mode, 136);
+
         // Both buffers are clear.
         assert!(vdp.hal().framebuffer().iter().all(|&p| p == Rgb222::BLACK));
         assert!(
@@ -1883,6 +2000,7 @@ pub(crate) mod tests {
                 .iter()
                 .all(|&p| p == Rgb222::BLACK)
         );
+
         // Drawing is not shown until the buffers are swapped.
         vdp.write_vdu(b"Hi");
         assert_eq!(text(&mut vdp)[0], "Hi");
@@ -1892,13 +2010,16 @@ pub(crate) mod tests {
                 .iter()
                 .all(|&p| p == Rgb222::BLACK)
         );
+
         let swaps = vdp.hal().swaps;
         vdp.write_vdu(&[23, 0, 0xC3]);
         assert_eq!(vdp.hal().swaps, swaps + 1);
         assert_eq!(vdp.hal().shown_framebuffer()[1], Rgb222::WHITE);
+
         // In a single-buffered mode a swap is just a wait.
         vdp.write_vdu(&[22, 8, 23, 0, 0xC3]);
         assert_eq!(vdp.hal().buffers.len(), 1);
+
         // Mode 8 has a double-buffered version but mode 3 does not.
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[22, 131]);
@@ -1911,6 +2032,7 @@ pub(crate) mod tests {
         vdp.write_vdu(&[23, 0, 0xC1, 1, 22, 2]);
         assert_eq!(vdp.mode().info.colours, 64);
         assert_eq!((vdp.mode().info.width, vdp.mode().info.height), (320, 200));
+
         vdp.write_vdu(&[23, 0, 0xC1, 0, 22, 2]);
         assert_eq!(vdp.mode().info.colours, 2);
         assert_eq!(vdp.mode().info.width, 640);
@@ -1923,6 +2045,7 @@ pub(crate) mod tests {
         vdp.hal().refuse_width = Some(1024);
         vdp.write_vdu(&[22, 18]);
         assert_eq!(vdp.mode().info.mode, 8);
+
         // If that fails too (or the current mode is refused), mode 1.
         vdp.hal().refuse_width = Some(320);
         vdp.write_vdu(&[22, 9]);
@@ -1935,6 +2058,7 @@ pub(crate) mod tests {
         vdp.write_vdu(&[23, b'A', 0xff, 0, 0, 0, 0, 0, 0, 0, b'A']);
         assert_eq!(vdp.hal().pixel(0, 0), Rgb222::WHITE);
         assert_eq!(vdp.hal().pixel(0, 1), Rgb222::BLACK);
+
         vdp.write_vdu(&[23, 0, 0x91, 30, b'A']);
         assert_eq!(text(&mut vdp)[0], "A");
     }
@@ -1946,6 +2070,7 @@ pub(crate) mod tests {
             mouse_present: present,
             ..TestHal::default()
         });
+
         vdp.boot();
         vdp.write_vdu(&[22, 8]);
         vdp.hal().vdp_tx.clear();
@@ -1978,9 +2103,11 @@ pub(crate) mod tests {
         assert_eq!(vdp.hal().mouse_commands, [MouseCommand::Enable]);
         assert!(!vdp.mouse.enabled && !vdp.mouse.visible);
         assert!(vdp.hal().hw_sprites.is_empty());
+
         // As agon-vdp: zero movement is reported in logical coordinates
         // as if it were a position, so Y is (239 - 0) * 1024 / 240.
         assert_eq!(vdp.hal().vdp_tx, mouse_packet(0, 0, 0, 0, 0, 1019));
+
         // Reports from nowhere are ignored while disabled.
         vdp.hal().vdp_tx.clear();
         vdp.hal().mouse_reports.push_back(mouse::MouseReport {
@@ -1996,8 +2123,10 @@ pub(crate) mod tests {
         let mut vdp = mouse_vdp(true);
         vdp.write_vdu(&[23, 0, 0x89, 0]);
         assert!(vdp.mouse.enabled && vdp.mouse.visible);
+
         // The default cursor (11x11, hotspot 0,0) in the middle.
         assert_eq!(cursor_at(&mut vdp), Some((160, 120, 11, 11)));
+
         vdp.hal().vdp_tx.clear();
         vdp.hal().mouse_reports.push_back(mouse::MouseReport {
             dx: 4,
@@ -2007,12 +2136,14 @@ pub(crate) mod tests {
         });
         vdp.process_next();
         assert_eq!(cursor_at(&mut vdp), Some((164, 118, 11, 11)));
+
         // In logical coordinates: x 164 * 4; y (239 - 118) * 1024 / 240;
         // movement 4 * 4 across and, as agon-vdp, (239 - 2) * 1024 / 240.
         assert_eq!(vdp.hal().vdp_tx, mouse_packet(656, 516, 1, 0, 16, 1011));
         assert_eq!(vdp.vdp_variable(mouse::VDPVAR_MOUSE_XPOS), Some(164));
         assert_eq!(vdp.vdp_variable(mouse::VDPVAR_MOUSE_YPOS), Some(118));
         assert_eq!(vdp.vdp_variable(mouse::VDPVAR_MOUSE_BUTTONS), Some(1));
+
         // Disabled: hidden, and the mouse stops reporting.
         vdp.write_vdu(&[23, 0, 0x89, 1]);
         assert_eq!(cursor_at(&mut vdp), None);
@@ -2025,15 +2156,18 @@ pub(crate) mod tests {
     #[test]
     fn mouse_position_is_set_in_os_coordinates() {
         let mut vdp = mouse_vdp(false);
+
         // 640, 512 in logical coordinates is 160, 119 on screen.
         vdp.write_vdu(&[23, 0, 0x89, 4, 0x80, 2, 0, 2]);
         assert_eq!((vdp.mouse.x, vdp.mouse.y), (160, 119));
         assert_eq!(vdp.hal().vdp_tx, mouse_packet(640, 512, 0, 0, 0, 1019));
+
         // Kept on screen, and given back as where it went.
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[23, 0, 0x89, 4, 0x00, 0x14, 0, 2]);
         assert_eq!(vdp.mouse.x, 319);
         assert_eq!(vdp.vdp_variable(mouse::VDPVAR_MOUSE_XPOS_OS), Some(1276));
+
         // Pixel coordinates through the VDP variables.
         vdp.write_vdu(&[23, 0, 0xF8, 0x42, 2, 10, 0, 23, 0, 0xF8, 0x43, 2, 20, 0]);
         assert_eq!((vdp.mouse.x, vdp.mouse.y), (10, 20));
@@ -2043,6 +2177,7 @@ pub(crate) mod tests {
     fn mouse_cursors_from_bitmaps() {
         let mut vdp = mouse_vdp(true);
         vdp.write_vdu(&[23, 0, 0x89, 0]);
+
         // Bitmap 1: 2x2 RGBA8888, a cursor from it with its hotspot 1,1.
         let mut bitmap = vec![23, 27, 0, 1, 23, 27, 1, 2, 0, 2, 0];
         bitmap.extend([255; 16]);
@@ -2052,15 +2187,18 @@ pub(crate) mod tests {
         assert_eq!(vdp.mouse.cursor, 0xFA01);
         assert_eq!(cursor_at(&mut vdp), Some((159, 119, 2, 2)));
         assert!(vdp.hal().hw_sprites.last().unwrap().rgba8888);
+
         // A cursor that does not exist hides it, keeping the selection.
         vdp.write_vdu(&[23, 0, 0x89, 3, 0xFF, 0xFF]);
         assert_eq!((cursor_at(&mut vdp), vdp.mouse.cursor), (None, 0xFA01));
         vdp.write_vdu(&[23, 0, 0x89, 0]);
         assert_eq!(cursor_at(&mut vdp), Some((159, 119, 2, 2)));
+
         // Clearing its buffer goes back to the default cursor.
         vdp.write_vdu(&[23, 0, 0xA0, 0x01, 0xFA, 2]);
         assert_eq!(vdp.mouse.cursor, 0);
         assert_eq!(cursor_at(&mut vdp), Some((160, 120, 11, 11)));
+
         // System cursors 19-255 are accepted, as agon-vdp, but have no
         // picture.
         vdp.write_vdu(&[23, 0, 0x89, 3, 19, 0]);
@@ -2074,6 +2212,7 @@ pub(crate) mod tests {
         vdp.write_vdu(&[23, 0, 0x89, 6, 100, 23, 0, 0x89, 6, 55]);
         vdp.write_vdu(&[23, 0, 0x89, 7, 3, 23, 0, 0x89, 7, 9]);
         vdp.write_vdu(&[23, 0, 0x89, 8, 2, 23, 0, 0x89, 8, 3]);
+
         assert_eq!(
             vdp.hal().mouse_commands,
             [
@@ -2083,11 +2222,13 @@ pub(crate) mod tests {
                 MouseCommand::Scaling(1)
             ]
         );
+
         // A packet for each one done.
         assert_eq!(vdp.hal().vdp_tx.len(), 2 * 12);
         assert_eq!(vdp.vdp_variable(mouse::VDPVAR_MOUSE_SAMPLERATE), Some(100));
         assert_eq!(vdp.vdp_variable(mouse::VDPVAR_MOUSE_RESOLUTION), Some(3));
         assert_eq!(vdp.vdp_variable(mouse::VDPVAR_MOUSE_SCALING), Some(1));
+
         // Acceleration: no packet, and (as agon-vdp) its variable stays.
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[23, 0, 0x89, 9, 0, 1, 23, 0, 0x89, 10, 0x10, 0x27, 0]);
@@ -2098,6 +2239,7 @@ pub(crate) mod tests {
             Some(180)
         );
         assert_eq!(vdp.vdp_variable(mouse::VDPVAR_MOUSE_WHEELACC), Some(10000));
+
         // Reset: back to the defaults, then the mouse itself.
         vdp.hal().mouse_commands.clear();
         vdp.write_vdu(&[23, 0, 0x89, 2]);
@@ -2111,6 +2253,7 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(vdp.mouse.movement_acc, 180);
+
         // As agon-vdp: the cursor shows, but the mouse is not enabled.
         assert!(vdp.mouse.visible && !vdp.mouse.enabled);
     }
@@ -2120,9 +2263,11 @@ pub(crate) mod tests {
         let mut vdp = mouse_vdp(true);
         vdp.write_vdu(&[23, 0, 0x89, 0]);
         vdp.hal().vdp_tx.clear();
+
         vdp.write_vdu(&[22, 0]);
         assert_eq!((vdp.mouse.x, vdp.mouse.y), (320, 240));
         assert_eq!(cursor_at(&mut vdp), Some((320, 240, 11, 11)));
+
         // The mode information, then (queued until the command is done,
         // as agon-vdp) the mouse packet.
         let tx = vdp.hal().vdp_tx.clone();
@@ -2137,6 +2282,7 @@ pub(crate) mod tests {
         for _ in events {
             vdp.process_next();
         }
+
         vdp.hal()
             .vdp_tx
             .chunks(6)
@@ -2147,6 +2293,7 @@ pub(crate) mod tests {
     #[test]
     fn keys_are_sent_to_mos_as_keycode_packets() {
         use keyboard::vk;
+
         let mut vdp = booted_vdp(&[]);
         let p = type_keys(
             &mut vdp,
@@ -2159,6 +2306,7 @@ pub(crate) mod tests {
                 KeyEvent::up(0x12),
             ],
         );
+
         let a = vk::lower(b'a') as u8;
         assert_eq!(p[0], [0x81, 4, b'a', 0, a, 1]);
         assert_eq!(p[1], [0x81, 4, b'a', 0, a, 0]);
@@ -2166,6 +2314,7 @@ pub(crate) mod tests {
         assert_eq!(p[3], [0x81, 4, 0xA3, 0b10, vk::POUND as u8, 1]); // UK shift-3
         assert_eq!(p[4], [0x81, 4, 0xA3, 0b10, vk::POUND as u8, 0]);
         assert_eq!(p[5], [0x81, 4, 0xA3, 0b10, vk::LSHIFT as u8, 0]);
+
         // Cursor keys and backspace use MOS's codes.
         let p = type_keys(&mut vdp, &[KeyEvent::down(0xE06B), KeyEvent::down(0x66)]);
         assert_eq!(p[0], [0x81, 4, 0x08, 0, vk::LEFT as u8, 1]);
@@ -2175,13 +2324,16 @@ pub(crate) mod tests {
     #[test]
     fn keys_typed_mid_command_are_not_lost() {
         let mut vdp = booted_vdp(&[]);
+
         // TAB(5, 6) arrives with a key press between its bytes.
         vdp.hal().vdp_rx.extend([31, 5]);
         vdp.process_next(); // VDU 31: reads 5, then...
         assert_eq!(vdp.text().cursor, (0, 0)); // ...times out waiting for y.
+
         vdp.hal().vdp_rx.extend([31, 5, 6]);
         vdp.hal().keys.push_back(KeyEvent::down(0x29)); // arrives first
         vdp.hal().vdp_tx.clear();
+
         vdp.process_next(); // The key, sent at once.
         vdp.process_next(); // TAB
         assert_eq!(vdp.text().cursor, (40, 48));
@@ -2195,9 +2347,11 @@ pub(crate) mod tests {
     fn lock_keys_update_keyboard_leds() {
         let mut vdp = booted_vdp(&[]);
         assert_eq!(vdp.hal().keyboard_states, [KeyboardState::default()]);
+
         type_keys(&mut vdp, &[KeyEvent::down(0x58), KeyEvent::up(0x58)]);
         let last = *vdp.hal().keyboard_states.last().unwrap();
         assert!(last.leds.caps && !last.leds.num);
+
         // Caps lock now shows in the modifiers.
         let p = type_keys(&mut vdp, &[KeyEvent::down(0x1C)]);
         assert_eq!(&p[0][2..4], [b'A', 0x10]);
@@ -2206,11 +2360,13 @@ pub(crate) mod tests {
     #[test]
     fn keyboard_state_set_and_reported() {
         let mut vdp = booted_vdp(&[]);
+
         // VDU 23, 0, &88, 750; 33; num lock on
         vdp.write_vdu(&[23, 0, 0x88, 0xEE, 0x02, 33, 0, 4]);
         assert_eq!(vdp.hal().vdp_tx, [0x88, 5, 0xEE, 0x02, 33, 0, 4]);
         let s = *vdp.hal().keyboard_states.last().unwrap();
         assert_eq!((s.delay_ms, s.rate_ms, s.leds.num), (750, 33, true));
+
         // Out of range values are ignored, 255 keeps the LEDs.
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[23, 0, 0x88, 0, 0, 0, 0, 255]);
@@ -2221,10 +2377,12 @@ pub(crate) mod tests {
     fn control_keys_act_on_the_vdp() {
         let mut vdp = booted_vdp(&[]);
         vdp.write_vdu(b"text");
+
         // Ctrl-L clears the screen, and MOS still gets the key.
         let p = type_keys(&mut vdp, &[KeyEvent::down(0x14), KeyEvent::down(0x4B)]);
         assert_eq!(p[1][2], 12);
         assert!(text(&mut vdp)[0].is_empty());
+
         // Not when control keys are off.
         vdp.write_vdu(&[23, 0, 0x98, 0]);
         vdp.write_vdu(b"text");
@@ -2235,9 +2393,11 @@ pub(crate) mod tests {
     #[test]
     fn check_key_reports_its_state() {
         let mut vdp = booted_vdp(&[]);
+
         // MOS asks about left shift at startup: up.
         vdp.write_vdu(&[23, 0, 0x99, 117]);
         assert_eq!(vdp.hal().vdp_tx, [0x81, 4, 0, 0, 117, 0]);
+
         type_keys(&mut vdp, &[KeyEvent::down(0x12)]);
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[23, 0, 0x99, 117]);
@@ -2250,6 +2410,7 @@ pub(crate) mod tests {
         vdp.write_vdu(&[23, 0, 0x81, 1]); // US
         let p = type_keys(&mut vdp, &[KeyEvent::down(0x12), KeyEvent::down(0x1E)]);
         assert_eq!(p[1][2], b'@');
+
         vdp.write_vdu(&[23, 0, 0x81, 0]); // UK
         let p = type_keys(&mut vdp, &[KeyEvent::up(0x1E), KeyEvent::down(0x1E)]);
         assert_eq!(p[1][2], b'"');
@@ -2268,6 +2429,7 @@ pub(crate) mod tests {
         vdp.boot();
         vdp.set_mode(VideoMode::MODE_8).unwrap();
         vdp.draw_test_pattern();
+
         for y in 0..240 {
             for x in 0..320 {
                 let expected = video::DEFAULT_PALETTE_64
@@ -2282,9 +2444,11 @@ pub(crate) mod tests {
         let mut vdp: RustyVdp<TestHal> = RustyVdp::new();
         vdp.boot();
         vdp.set_mode(VideoMode::MODE_8).unwrap();
+
         vdp.fill_rect(310, 235, 100, 100, 9); // logical 9 = bright red
         assert_eq!(vdp.hal().pixel(319, 239), Rgb222::new(0x30));
         assert_eq!(vdp.hal().pixel(309, 239), Rgb222::BLACK);
+
         vdp.fill_rect(320, 0, 10, 10, 9); // entirely off screen
     }
 
@@ -2316,15 +2480,19 @@ pub(crate) mod tests {
     fn plot_rectangle_in_screen_coordinates() {
         let mut vdp = pixel_coords_vdp();
         vdp.write_vdu(&[18, 0, 9]); // GCOL 0, 9: red
+
         // MOVE 10,20: PLOT 101, 13,18 (corners in either order).
         vdp.write_vdu(&[plot(4, 10, 20), plot(101, 13, 18)].concat());
+
         let red = Rgb222::new(0x30);
         for y in 18..=20 {
             assert_eq!(lit(&mut vdp, y, 0, 30), [10, 11, 12, 13], "row {y}");
         }
+
         assert_eq!(vdp.hal().pixel(10, 18), red);
         assert!(lit(&mut vdp, 17, 0, 30).is_empty());
         assert!(lit(&mut vdp, 21, 0, 30).is_empty());
+
         // PLOT 69: a point.
         vdp.write_vdu(&plot(69, 100, 100));
         assert_eq!(lit(&mut vdp, 100, 90, 110), [100]);
@@ -2338,6 +2506,7 @@ pub(crate) mod tests {
         assert_eq!(lit(&mut vdp, 239, 0, 10), [0, 1]);
         assert_eq!(lit(&mut vdp, 238, 0, 10), [0, 1]);
         assert!(lit(&mut vdp, 237, 0, 10).is_empty());
+
         // PLOT 0 moves relative to the last point (7,7); PLOT 97 is a
         // relative rectangle.
         vdp.write_vdu(&[plot(0, 393, 393), plot(97, 8, 8)].concat());
@@ -2348,21 +2517,26 @@ pub(crate) mod tests {
     #[test]
     fn graphics_viewport_clips_and_clg_and_scroll_use_it() {
         let mut vdp = pixel_coords_vdp();
+
         // VDU 24, 8; 30; 20; 10;: left 8, bottom 30, right 20, top 10.
         vdp.write_vdu(&[&[24][..], &le(8), &le(30), &le(20), &le(10)].concat());
         assert_eq!(vdp.text().graphics_viewport, text::Rect::new(8, 10, 20, 30));
+
         vdp.write_vdu(&[plot(4, 0, 0), plot(101, 100, 100)].concat());
         assert_eq!(lit(&mut vdp, 10, 0, 40), (8..=20).collect::<Vec<_>>());
         assert!(lit(&mut vdp, 9, 0, 40).is_empty());
         assert!(lit(&mut vdp, 31, 0, 40).is_empty());
+
         // VDU 23, 7, 2, 1, 2: scroll the graphics viewport left 2 pixels,
         // filling with the text background.
         vdp.write_vdu(&[23, 7, 2, 1, 2]);
         assert_eq!(lit(&mut vdp, 20, 0, 40), (8..=18).collect::<Vec<_>>());
+
         // CLG clears only the viewport.
         vdp.write_vdu(&[18, 0, 128 + 4, 16]);
         assert_eq!(vdp.hal().pixel(8, 20), vdp.logical_colour(4));
         assert_eq!(vdp.hal().pixel(7, 20), Rgb222::BLACK);
+
         // An invalid viewport is ignored; VDU 26 resets it.
         vdp.write_vdu(&[&[24][..], &le(0), &le(300), &le(10), &le(0)].concat());
         assert_eq!(vdp.text().graphics_viewport, text::Rect::new(8, 10, 20, 30));
@@ -2382,19 +2556,23 @@ pub(crate) mod tests {
     fn full_width_scrolls_move_rows_and_fill_what_they_uncover() {
         let mut vdp = pixel_coords_vdp();
         let (w, h) = (vdp.hal().fb_width, vdp.hal().fb_height);
+
         // A different pattern on every row, top and bottom rows included.
         for y in 0..h {
             vdp.write_vdu(&[18, 0, (y % 63 + 1) as u8]);
             vdp.write_vdu(&[plot(4, 0, y as i16), plot(5, (y * 7 % w) as i16, y as i16)].concat());
         }
+
         let black = vec![Rgb222::BLACK; usize::from(w)];
         let mut expected = screen_pixels(&mut vdp);
+
         // VDU 23, 7, 1, 3, 1: the screen up a pixel.
         vdp.write_vdu(&[23, 7, 1, 3, 1]);
         expected.remove(0);
         expected.push(black.clone());
         assert_eq!(screen_pixels(&mut vdp), expected);
         assert_eq!(vdp.hal().row_moves, 1);
+
         // VDU 23, 7, 1, 2, 8: down 8 pixels.
         vdp.write_vdu(&[23, 7, 1, 2, 8]);
         expected.truncate(usize::from(h) - 8);
@@ -2429,6 +2607,7 @@ pub(crate) mod tests {
     #[test]
     fn plotting_modes() {
         let mut vdp = pixel_coords_vdp();
+
         // GCOL 3 (XOR) twice over the same rectangle restores it.
         vdp.write_vdu(&[18, 3, 9]);
         let rect = [plot(4, 0, 0), plot(101, 3, 0)].concat();
@@ -2436,10 +2615,12 @@ pub(crate) mod tests {
         assert_eq!(lit(&mut vdp, 0, 0, 10), [0, 1, 2, 3]);
         vdp.write_vdu(&rect);
         assert!(lit(&mut vdp, 0, 0, 10).is_empty());
+
         // PLOT 103 (background colour, GCOL 0 on 128+): blue.
         vdp.write_vdu(&[18, 0, 128 + 12]);
         vdp.write_vdu(&[plot(4, 0, 0), plot(103, 1, 0)].concat());
         assert_eq!(vdp.hal().pixel(1, 0), vdp.logical_colour(12));
+
         // PLOT 102 (logical inverse) turns black white.
         vdp.write_vdu(&[plot(4, 5, 0), plot(102, 5, 0)].concat());
         assert_eq!(vdp.hal().pixel(5, 0), Rgb222::WHITE);
@@ -2457,20 +2638,24 @@ pub(crate) mod tests {
     fn circles_ellipses_and_thick_lines() {
         let mut vdp = pixel_coords_vdp();
         let v = |r: std::ops::RangeInclusive<u16>| r.collect::<Vec<_>>();
+
         // MOVE 50,50: PLOT &91, 2,0 (radius 2, relative): circle outline.
         vdp.write_vdu(&[plot(4, 50, 50), plot(0x91, 2, 0)].concat());
         assert_eq!(lit(&mut vdp, 48, 40, 60), [49, 50, 51]);
         assert_eq!(lit(&mut vdp, 50, 40, 60), [48, 52]);
         assert_eq!(lit(&mut vdp, 52, 40, 60), [49, 50, 51]);
+
         // PLOT &99: filled.
         vdp.write_vdu(&[plot(4, 80, 50), plot(0x99, 2, 0)].concat());
         assert_eq!(lit(&mut vdp, 48, 70, 90), v(79..=81));
         assert_eq!(lit(&mut vdp, 49, 70, 90), v(78..=82));
+
         // Ellipse: centre, a point level with the edge, the top.
         vdp.write_vdu(&[plot(4, 120, 50), plot(4, 125, 50), plot(0xC5, 120, 52)].concat());
         assert_eq!(lit(&mut vdp, 48, 110, 130), [119, 120, 121]);
         assert_eq!(lit(&mut vdp, 49, 110, 130), [116, 117, 118, 122, 123, 124]);
         assert_eq!(lit(&mut vdp, 50, 110, 130), [115, 125]);
+
         // VDU 23, 23, 3: a thickness of 3 draws 4 rows.
         vdp.write_vdu(&[&[23, 23, 3][..], &plot(4, 10, 100), &plot(5, 20, 100)].concat());
         for y in 98..=103 {
@@ -2487,23 +2672,27 @@ pub(crate) mod tests {
     fn fills_and_copies() {
         let mut vdp = pixel_coords_vdp();
         let v = |r: std::ops::RangeInclusive<u16>| r.collect::<Vec<_>>();
+
         // A box outline from 10,10 to 20,20.
         let mut outline = plot(4, 10, 10);
         for (x, y) in [(20, 10), (20, 20), (10, 20), (10, 10)] {
             outline.extend(plot(5, x, y));
         }
         vdp.write_vdu(&outline);
+
         // PLOT &85: flood fill over the background, inside only.
         vdp.write_vdu(&[&[18, 0, 2][..], &plot(0x85, 15, 15)].concat());
         assert_eq!(lit(&mut vdp, 15, 0, 30), v(10..=20));
         assert_eq!(vdp.hal().pixel(15, 15), vdp.logical_colour(2));
         assert!(lit(&mut vdp, 25, 0, 30).is_empty());
+
         // PLOT &4D: line fill left and right over the background, from
         // 50,30; then the graphics cursor is at the right end.
         vdp.write_vdu(&[plot(4, 0, 30), plot(69, 40, 30), plot(69, 60, 30)].concat());
         vdp.write_vdu(&plot(0x4D, 50, 30));
         assert_eq!(lit(&mut vdp, 30, 0, 70), v(40..=60));
         assert_eq!(vdp.graphics.p1, (59, 30));
+
         // PLOT &BD: move the box's top left 3x3 to 100,100 (bottom left).
         vdp.write_vdu(&[plot(4, 10, 10), plot(4, 12, 12), plot(0xBD, 100, 102)].concat());
         assert_eq!(lit(&mut vdp, 100, 90, 110), [100, 101, 102]);
@@ -2518,6 +2707,7 @@ pub(crate) mod tests {
         // VDU 5, then "A" at 100,50: drawn below and right of the point,
         // in the graphics colour, with no background.
         vdp.write_vdu(&[&[5, 18, 0, 2][..], &plot(4, 100, 50), b"AA"].concat());
+
         let fg = vdp.logical_colour(2);
         let a = |vdp: &mut RustyVdp<TestHal>, x0: u16| {
             (50..58)
@@ -2525,9 +2715,11 @@ pub(crate) mod tests {
                 .filter(|&(x, y)| vdp.hal().pixel(x, y) == fg)
                 .count()
         };
+
         assert!(a(&mut vdp, 100) > 10);
         assert_eq!(a(&mut vdp, 100), a(&mut vdp, 108));
         assert_eq!(vdp.graphics.p1, (116, 50));
+
         // A graphics viewport: text wraps within it.
         vdp.write_vdu(
             &[
@@ -2538,10 +2730,12 @@ pub(crate) mod tests {
             .concat(),
         );
         assert_eq!(vdp.graphics.p1, (208, 108));
+
         // VDU 8 then a space is a backspace: the cell is cleared.
         vdp.write_vdu(&[8, 32]);
         assert!((108..116).all(|y| lit(&mut vdp, y, 200, 215).is_empty()));
         assert!(!lit(&mut vdp, 101, 200, 215).is_empty());
+
         // VDU 4: the text cursor again.
         vdp.write_vdu(&[4]);
         assert!(!vdp.text.graphics_cursor);
@@ -2551,6 +2745,7 @@ pub(crate) mod tests {
     fn bitmaps_drawn_and_captured() {
         let mut vdp = pixel_coords_vdp();
         let red = Rgb222::from_levels(3, 0, 0);
+
         // Bitmap 0: 2x1 RGBA8888, red then transparent.
         vdp.write_vdu(&[
             23, 27, 0, 0, 23, 27, 1, 2, 0, 1, 0, 255, 0, 0, 255, 0, 255, 0, 0,
@@ -2558,19 +2753,23 @@ pub(crate) mod tests {
         vdp.write_vdu(&[23, 27, 3, 10, 0, 20, 0]);
         assert_eq!(vdp.hal().pixel(10, 20), red);
         assert_eq!(vdp.hal().pixel(11, 20), Rgb222::BLACK);
+
         // PLOT &ED at 30,40 (top left, in screen pixels).
         vdp.write_vdu(&plot(0xED, 30, 40));
         assert_eq!(vdp.hal().pixel(30, 40), red);
+
         // Capture 30,40 - 31,40 as bitmap 1 (RGBA2222), draw it at 50,50.
         vdp.write_vdu(&[plot(4, 30, 40), plot(4, 31, 40)].concat());
         vdp.write_vdu(&[23, 27, 1, 1, 0, 0, 0, 23, 27, 0, 1, 23, 27, 3, 50, 0, 50, 0]);
         assert_eq!(vdp.hal().pixel(50, 50), red);
         let data = vdp.buffers.get(0xFA01).unwrap()[0].to_vec();
         assert_eq!(data, [0xc3, 0xc0]);
+
         // A buffer of the wrong length makes no bitmap.
         vdp.write_vdu(&[23, 0, 0xa0, 0, 1, 0, 3, 0, 1, 2, 3]);
         vdp.write_vdu(&[23, 27, 0x20, 0, 1, 23, 27, 0x21, 2, 0, 1, 0, 1]);
         assert!(vdp.bitmap(0x100).is_none());
+
         // Clearing a buffer removes its bitmap.
         vdp.write_vdu(&[23, 0, 0xa0, 0x01, 0xfa, 2]);
         assert!(vdp.bitmap(0xFA01).is_none());
@@ -2581,24 +2780,29 @@ pub(crate) mod tests {
         let mut vdp = pixel_coords_vdp();
         let red = Rgb222::from_levels(3, 0, 0);
         let blue = vdp.logical_colour(4);
+
         // A blue background, and bitmap 0: 2x2 red.
         vdp.write_vdu(&[18, 0, 132, 16]);
         vdp.write_vdu(&[23, 27, 0, 0, 23, 27, 2, 2, 0, 2, 0, 255, 0, 0, 255]);
+
         // Sprite 0 with that frame at 10,10, shown, 1 sprite active.
         vdp.write_vdu(&[
             23, 27, 4, 0, 23, 27, 5, 23, 27, 6, 0, 23, 27, 13, 10, 0, 10, 0,
         ]);
         vdp.write_vdu(&[23, 27, 11, 23, 27, 7, 1]);
         assert_eq!(vdp.hal().pixel(11, 11), red);
+
         // Drawing under it: the sprite stays on top.
         vdp.write_vdu(&[18, 0, 2, 25, 4, 0, 0, 10, 0, 25, 5, 100, 0, 10, 0]);
         assert_eq!(vdp.hal().pixel(10, 10), red);
         assert_eq!(vdp.hal().pixel(20, 10), vdp.logical_colour(2));
+
         // Moved and refreshed: the line comes back where it was.
         vdp.write_vdu(&[23, 27, 13, 50, 0, 50, 0, 23, 27, 15]);
         assert_eq!(vdp.hal().pixel(10, 10), vdp.logical_colour(2));
         assert_eq!(vdp.hal().pixel(11, 11), blue);
         assert_eq!(vdp.hal().pixel(50, 50), red);
+
         // Remaking bitmap 0 takes the frame away.
         vdp.write_vdu(&[23, 27, 2, 1, 0, 1, 0, 0, 0, 255, 255, 23, 27, 15]);
         assert_eq!(vdp.hal().pixel(50, 50), blue);
@@ -2610,15 +2814,18 @@ pub(crate) mod tests {
         let mut vdp = pixel_coords_vdp();
         let red = Rgb222::from_levels(3, 0, 0);
         let blue = vdp.logical_colour(4);
+
         vdp.write_vdu(&[18, 0, 132, 16]);
         vdp.write_vdu(&[23, 27, 0, 0, 23, 27, 2, 2, 0, 2, 0, 255, 0, 0, 255]);
         vdp.write_vdu(&[
             23, 27, 4, 0, 23, 27, 5, 23, 27, 6, 0, 23, 27, 13, 10, 0, 10, 0,
         ]);
+
         // Without test flag 2, command 19 does nothing.
         vdp.write_vdu(&[23, 27, 19, 23, 27, 11, 23, 27, 7, 1]);
         assert_eq!(vdp.hal().pixel(11, 11), red);
         assert!(vdp.hal().hw_sprites.is_empty());
+
         // With it, the sprite leaves the framebuffer for the HAL.
         vdp.write_vdu(&[23, 0, 0xF8, 2, 0, 1, 0, 23, 27, 19, 23, 27, 15]);
         assert_eq!(vdp.hal().pixel(11, 11), blue);
@@ -2630,22 +2837,26 @@ pub(crate) mod tests {
         );
         assert!(hw[0].rgba8888 && !hw[0].xor);
         assert_eq!(hw[0].pixel(3), Some(red));
+
         // Moving it needs no refresh.
         vdp.write_vdu(&[23, 27, 13, 50, 0, 40, 0]);
         assert_eq!(
             (vdp.hal().hw_sprites[0].x, vdp.hal().hw_sprites[0].y),
             (50, 40)
         );
+
         // Hidden, it goes; shown, it is back.
         vdp.write_vdu(&[23, 27, 12]);
         assert!(vdp.hal().hw_sprites.is_empty());
         vdp.write_vdu(&[23, 27, 11]);
         assert_eq!(vdp.hal().hw_sprites.len(), 1);
+
         // A plotting mode makes it software again, drawn at the refresh.
         vdp.write_vdu(&[23, 27, 18, 3, 23, 27, 15]);
         assert!(vdp.hal().hw_sprites.is_empty());
         assert!(!vdp.sprites.list[0].hardware);
         assert_ne!(vdp.hal().pixel(51, 41), blue);
+
         // Hardware again, then software (20).
         vdp.write_vdu(&[23, 27, 18, 0, 23, 27, 19, 23, 27, 15]);
         assert_eq!(vdp.hal().hw_sprites.len(), 1);
@@ -2653,12 +2864,14 @@ pub(crate) mod tests {
         vdp.write_vdu(&[23, 27, 20, 23, 27, 15]);
         assert!(vdp.hal().hw_sprites.is_empty());
         assert_eq!(vdp.hal().pixel(51, 41), red);
+
         // VDP variable &0400: sprites are hardware after a reset.
         vdp.write_vdu(&[23, 0, 0xF8, 0, 4, 1, 0, 23, 27, 17]);
         assert!(vdp.sprites.list[0].hardware);
         vdp.write_vdu(&[23, 27, 4, 9, 23, 27, 6, 0, 23, 27, 11, 23, 27, 7, 10]);
         assert!(vdp.sprites.list[9].hardware);
         assert_eq!(vdp.hal().hw_sprites.len(), 1);
+
         vdp.write_vdu(&[22, 8]);
         // CLS (here in a mode change) takes all sprites off the screen.
         assert!(vdp.hal().hw_sprites.is_empty());
@@ -2673,18 +2886,22 @@ pub(crate) mod tests {
         let red = Rgb222::from_levels(3, 0, 0);
         let green = Rgb222::from_levels(0, 3, 0);
         let default: Vec<Rgb222> = [0x00, 0x30, 0x3C, 0x3F].map(Rgb222::new).to_vec();
+
         // Enabled by VDP variable &0310.
         vdp.write_vdu(&[23, 0, 0xF8, 0x10, 0x03, 1, 0]);
+
         // Palette 1, entry 0 red: not shown until the signal list uses it.
         vdp.write_vdu(&[23, 0, 0xC4, 0, 1, 0, 23, 0, 0xC4, 2, 1, 0, 4, 255, 0, 0]);
         assert!(vdp.hal().bands.is_empty());
         assert_eq!(vdp.hal().hw_palette, default);
+
         // Buffer 5: 100 rows of palette 1, 50 of 0, then palette 2, which
         // does not exist (so 0).
         let mut v = vec![23, 0, 0xA0, 5, 0, 0, 12, 0];
         v.extend([100, 0, 1, 0, 50, 0, 0, 0, 0, 0, 2, 0]);
         vdp.write_vdu(&v);
         vdp.write_vdu(&[23, 0, 0xC4, 3, 5, 0]);
+
         let mut p1 = default.clone();
         p1[0] = red;
         assert_eq!(
@@ -2695,20 +2912,24 @@ pub(crate) mod tests {
                 (150, default.clone())
             ]
         );
+
         // VDU 19 changes palette 0 only.
         vdp.write_vdu(&[19, 2, 2, 0, 0, 0]);
         let mut p0 = default.clone();
         p0[2] = Rgb222::new(0x02);
         assert_eq!(vdp.hal().bands[0].1, p1);
         assert_eq!(vdp.hal().bands[1].1, p0);
+
         // Palette 0 through the copper: the logical colour stays.
         vdp.write_vdu(&[23, 0, 0xC4, 2, 0, 0, 1, 0, 255, 0]);
         assert_eq!(vdp.hal().bands[1].1[1], green);
         assert_eq!(vdp.logical_colour(1), Rgb222::new(0x30));
+
         // Deleting palette 1 sends its band back to palette 0.
         vdp.write_vdu(&[23, 0, 0xC4, 1, 1, 0]);
         assert!(vdp.hal().bands.is_empty());
         assert_eq!(vdp.hal().hw_palette[1], green);
+
         // Reset the list, make palette 3 and show it everywhere.
         vdp.write_vdu(&[23, 0, 0xC4, 4, 23, 0, 0xC4, 2, 3, 0, 1, 0, 0, 255]);
         let v = [23, 0, 0xA0, 6, 0, 0, 4, 0, 0, 0, 3, 0];
@@ -2716,14 +2937,17 @@ pub(crate) mod tests {
         vdp.write_vdu(&[23, 0, 0xC4, 3, 6, 0]);
         assert!(vdp.hal().bands.is_empty());
         assert_eq!(vdp.hal().hw_palette[1], Rgb222::from_levels(0, 0, 3));
+
         // A mode change resets it all.
         vdp.write_vdu(&[22, 1]);
         assert_eq!(vdp.hal().hw_palette, default);
         assert!(vdp.copper.palettes_is_empty());
+
         // In 64 colours, arguments are read but nothing is done.
         vdp.write_vdu(&[22, 8, 23, 0, 0xC4, 2, 1, 0, 4, 255, 0, 0, b'A']);
         assert!(vdp.copper.palettes_is_empty());
         assert_eq!(text(&mut vdp)[0], "A");
+
         // Disabled, nothing after the command is read.
         vdp.write_vdu(&[23, 0, 0xF9, 0x10, 0x03, 23, 0, 0xC4, b'B']);
         assert_eq!(text(&mut vdp)[0], "AB");
@@ -2734,24 +2958,29 @@ pub(crate) mod tests {
         let mut vdp = pixel_coords_vdp();
         let red = Rgb222::from_levels(3, 0, 0);
         let f = |x: f32| x.to_le_bytes();
+
         // Test flag 1; bitmap 0: 2x1, red then transparent.
         vdp.write_vdu(&[23, 0, 0xF8, 1, 0, 1, 0]);
         vdp.write_vdu(&[
             23, 27, 0, 0, 23, 27, 1, 2, 0, 1, 0, 255, 0, 0, 255, 0, 0, 0, 0,
         ]);
+
         // Buffer 9: scale by 3, 2. Drawn through it at 10, 10.
         let mut v = vec![23, 0, 0xA0, 9, 0, 0x20, 5, 0];
         v.extend(f(3.0));
         v.extend(f(2.0));
         vdp.write_vdu(&v);
         vdp.write_vdu(&[23, 0, 0x96, 1, 9, 0, 25, 0xED, 10, 0, 10, 0]);
+
         for (x, y) in [(10, 10), (12, 11)] {
             assert_eq!(vdp.hal().pixel(x, y), red);
         }
         assert_ne!(vdp.hal().pixel(13, 10), red);
         assert_ne!(vdp.hal().pixel(10, 12), red);
+
         // The inverse was added to the buffer.
         assert_eq!(vdp.buffers.get(9).map(<[_]>::len), Some(2));
+
         // Bitmap 1 made from bitmap 0 through it, resized: 7x3 RGBA2222.
         vdp.write_vdu(&[23, 0, 0xA0, 1, 0xFA, 0x28, 1, 9, 0, 0, 0xFA]);
         let b = vdp.bitmaps.get(&0xFA01).unwrap();
@@ -2767,6 +2996,7 @@ pub(crate) mod tests {
     fn sprite_reset_clears_the_screen_and_is_consumed() {
         let mut vdp = booted_vdp(&[]);
         vdp.write_vdu(b"Hi");
+
         // VDU 23, 27, 16 then a graphics colour, which must not be seen
         // as CLG (VDU 16).
         vdp.write_vdu(&[18, 0, 128 + 9, 23, 27, 16]);
@@ -2805,13 +3035,16 @@ pub(crate) mod tests {
         let mut vdp = vdp_with_input(&[]);
         vdp.write_vdu(&[7]);
         assert!(sent(&mut vdp).is_empty(), "no reply to VDU 7");
+
         let out = render_ms(&vdp, 120);
         // Volume 100 square wave, then master volume 100.
         let high = (127 * 100 / 127 * 100 / 127 + 127) as u8;
         assert_eq!(out.iter().copied().max(), Some(high));
+
         // 750 Hz: 90 cycles in 120 ms, two edges each.
         let edges = out.windows(2).filter(|w| w[0] != w[1]).count();
         assert!((178..=182).contains(&edges), "{edges} edges");
+
         // It started at 1 ms, so ends at 126 ms.
         assert!(audible(&render_ms(&vdp, 5)));
         render_ms(&vdp, 2);
@@ -2824,26 +3057,32 @@ pub(crate) mod tests {
         // Play channel 1: volume 64, 440 Hz, 50 ms.
         vdp.write_vdu(&[23, 0, 0x85, 1, 0, 64, 0xB8, 1, 50, 0]);
         assert_eq!(sent(&mut vdp), [0x85, 2, 1, 1]);
+
         // Busy: refused.
         vdp.write_vdu(&[23, 0, 0x85, 1, 0, 64, 0xB8, 1, 50, 0]);
         assert_eq!(sent(&mut vdp), [0x85, 2, 1, 0]);
+
         render_ms(&vdp, 10);
         vdp.write_vdu(&[23, 0, 0x85, 1, 1]);
         assert_eq!(
             sent(&mut vdp),
             [0x85, 2, 1, audio::STATUS_ACTIVE | audio::STATUS_PLAYING]
         );
+
         render_ms(&vdp, 50);
         vdp.write_vdu(&[23, 0, 0x85, 1, 1]);
         assert_eq!(sent(&mut vdp), [0x85, 2, 1, 0]);
+
         // Channel 5 is not enabled until asked for.
         vdp.write_vdu(&[23, 0, 0x85, 5, 1]);
         assert_eq!(sent(&mut vdp), [0x85, 2, 5, 255]);
         vdp.write_vdu(&[23, 0, 0x85, 5, 8, 23, 0, 0x85, 5, 1]);
         assert_eq!(sent(&mut vdp), [0x85, 2, 5, 1, 0x85, 2, 5, 0]);
+
         // Master volume.
         vdp.write_vdu(&[23, 0, 0x85, 255, 2, 255]);
         assert_eq!(sent(&mut vdp), [0x85, 2, 255, 100]);
+
         // Unknown commands get no reply.
         vdp.write_vdu(&[23, 0, 0x85, 0, 99]);
         assert!(sent(&mut vdp).is_empty());
@@ -2857,6 +3096,7 @@ pub(crate) mod tests {
         vdp.write_vdu(&[23, 0, 0x85, 0, 6, 1, 10, 0, 20, 0, 64, 30, 0]);
         vdp.write_vdu(&[23, 0, 0x85, 0, 6, 2, 1, 127, 10, 0, 0, 1, 0, 20, 0]);
         vdp.write_vdu(&[23, 0, 0x85, 0, 7, 1, 1, 3, 10, 0, 0xF6, 0xFF, 5, 0]);
+
         vdp.write_vdu(&[23, 0, 0x85, 0, 1]);
         let status = audio::STATUS_HAS_VOLUME_ENVELOPE | audio::STATUS_HAS_FREQUENCY_ENVELOPE;
         assert_eq!(
@@ -2874,12 +3114,14 @@ pub(crate) mod tests {
         vdp.write_vdu(&[23, 0, 0x85, 255, 5, 0, 4, 0, 0, 50, 50, 50, 50]);
         assert_eq!(sent(&mut vdp), [0x85, 2, 255, 1]);
         assert!(vdp.buffers.get(0xFB00).is_some());
+
         // Waveform -1 on channel 0, then play it once through (duration 0).
         vdp.write_vdu(&[23, 0, 0x85, 0, 4, 255]);
         vdp.write_vdu(&[23, 0, 0x85, 0, 0, 127, 0, 0, 0, 0]);
         assert_eq!(sent(&mut vdp), [0x85, 2, 0, 1, 0x85, 2, 0, 1]);
         let out = render_ms(&vdp, 2);
         assert_eq!(out[16], (50 * 100 / 127 + 127) as u8);
+
         // Clearing the buffer clears the sample.
         vdp.write_vdu(&[23, 0, 0xA0, 0x00, 0xFB, 2]);
         vdp.write_vdu(&[23, 0, 0x85, 1, 4, 255]);
@@ -2893,6 +3135,7 @@ pub(crate) mod tests {
         vdp.write_vdu(&[23, 0, 0xA0, 0x34, 0x12, 0, 2, 0, 128, 255]);
         vdp.write_vdu(&[23, 0, 0xA0, 0x34, 0x12, 0, 1, 0, 0]);
         assert_eq!(vdp.buffers.get(0x1234).map(<[_]>::len), Some(2));
+
         // Format: unsigned | with rate (8000 Hz) | tuneable.
         vdp.write_vdu(&[23, 0, 0x85, 0, 5, 2, 0x34, 0x12, 1 | 8 | 16, 0x40, 0x1F]);
         // Missing buffer: 0.
@@ -2900,6 +3143,7 @@ pub(crate) mod tests {
         // Base frequency by buffer ID.
         vdp.write_vdu(&[23, 0, 0x85, 0, 5, 4, 0x34, 0x12, 0x10, 0x01]);
         vdp.write_vdu(&[23, 0, 0x85, 0, 4, 8, 0x34, 0x12]);
+
         assert_eq!(
             sent(&mut vdp),
             [0x85, 2, 0, 1, 0x85, 2, 0, 0, 0x85, 2, 0, 1, 0x85, 2, 0, 1]
@@ -2925,39 +3169,48 @@ pub(crate) mod tests {
     #[test]
     fn buffered_calls_jumps_and_returns() {
         let mut vdp = booted_vdp(&[]);
+
         // A call returns; a jump does not; a jump to 65535 ends the buffer.
         vdp.write_vdu(&bwrite(2, b"B"));
         vdp.write_vdu(&bwrite(1, &[b"A", &buf(2, 1, &[])[..], b"C"].concat()));
         vdp.write_vdu(&buf(1, 1, &[]));
         vdp.write_vdu(b"D");
+
         vdp.write_vdu(&bwrite(4, b"y"));
         vdp.write_vdu(&bwrite(3, &[b"x", &buf(4, 7, &[])[..], b"never"].concat()));
         vdp.write_vdu(&buf(3, 1, &[]));
+
         vdp.write_vdu(&bwrite(5, &[b"p", &buf(65535, 7, &[])[..], b"q"].concat()));
         vdp.write_vdu(&buf(5, 1, &[]));
+
         // A call at an offset (24 bits).
         vdp.write_vdu(&bwrite(6, b"hello"));
         vdp.write_vdu(&buf(6, 0x0B, &[3, 0, 0]));
+
         assert_eq!(first_line(&mut vdp), "ABCDxyplo");
     }
 
     #[test]
     fn buffered_loop_with_conditional_jump() {
         let mut vdp = booted_vdp(&[]);
+
         // Print "x", count buffer 21 down, and jump back while it is not 0.
         // As agon-vdp, a byte b read from a buffer for a condition is
         // b - 256 (only 255 reads as no value), so the loop runs for 3, 2,
         // 1 and 0 and stops at 255.
         vdp.write_vdu(&bwrite(21, &[3]));
+
         let body = [
             &b"x"[..],
             &buf(21, 5, &[3, 0, 0, 255]),
             &buf(20, 8, &[3, 21, 0, 0, 0, 0]),
         ]
         .concat();
+
         vdp.write_vdu(&bwrite(20, &body));
         vdp.write_vdu(&buf(20, 1, &[]));
         assert_eq!(first_line(&mut vdp), "xxxx");
+
         // A condition on a VDP variable: set (even to 0), then cleared.
         vdp.write_vdu(&bwrite(1, b"V"));
         vdp.write_vdu(&[23, 0, 0xF8, 0, 0x0F, 0, 0]);
@@ -2973,20 +3226,24 @@ pub(crate) mod tests {
     fn output_to_a_buffer_and_packet_callbacks() {
         let mut vdp = booted_vdp(&[]);
         sent(&mut vdp);
+
         // A cursor position packet into buffer 30, from within a call.
         vdp.write_vdu(&buf(30, 3, &[6, 0]));
         let redirect = [&buf(30, 4, &[])[..], &[23, 0, 0x82], &buf(0, 4, &[])].concat();
         vdp.write_vdu(&bwrite(31, &redirect));
         vdp.write_vdu(&buf(31, 1, &[]));
+
         assert!(sent(&mut vdp).is_empty());
         let out = vdp.buffers.get(30).unwrap()[0].to_vec();
         assert_eq!(out, [0x82, 2, 0, 0, 0, 0]);
+
         // Buffer 32 runs after each cursor packet; the next packet is
         // suppressed by VDP variable &0103.
         vdp.write_vdu(&bwrite(32, b"S"));
         vdp.write_vdu(&buf(32, 0x50, &[0x82, 0x01]));
         vdp.write_vdu(&[23, 0, 0x82]);
         assert_eq!(sent(&mut vdp), [0x82, 2, 0, 0]);
+
         vdp.write_vdu(&[23, 0, 0xF8, 3, 1, 1, 0, 23, 0, 0x82]);
         assert!(sent(&mut vdp).is_empty());
         assert_eq!(first_line(&mut vdp), "S");
@@ -3000,10 +3257,13 @@ pub(crate) mod tests {
         vdp.write_vdu(&buf(1, 0x50, &[1, 0]));
         vdp.write_vdu(&buf(2, 0x50, &[4, 0]));
         vdp.write_vdu(&buf(2, 0x50, &[0, 0]));
+
         vdp.write_vdu(&[22, 8, 19, 1, 2, 0, 0, 0, 20]);
         assert_eq!(first_line(&mut vdp), "MPP");
+
         // A mode change removes the vsync callbacks.
         assert!(vdp.buffers.callbacks(0).is_empty());
+
         // A callback to a buffer that has gone is removed when called.
         vdp.write_vdu(&buf(99, 0x50, &[4, 0]));
         vdp.write_vdu(&buf(2, 2, &[]));
@@ -3015,19 +3275,23 @@ pub(crate) mod tests {
     #[test]
     fn adjust_with_carry_and_shared_blocks() {
         let mut vdp = booted_vdp(&[]);
+
         // Add 1 to each of 2 bytes with carry: the carry goes after them.
         vdp.write_vdu(&bwrite(40, &[0xFF, 0xFF, 7, 7]));
         vdp.write_vdu(&buf(40, 5, &[0x44, 0, 0, 2, 0, 1]));
         assert_eq!(vdp.buffers.get(40).unwrap()[0].to_vec(), [0, 1, 1, 7]);
+
         // A 24-bit little-endian add of buffer 41 into buffer 40: no carry
         // out of the top byte.
         vdp.write_vdu(&bwrite(41, &[1, 0xFF, 0, 0]));
         vdp.write_vdu(&buf(40, 5, &[0xE4, 0, 0, 3, 0, 41, 0, 0, 0]));
         assert_eq!(vdp.buffers.get(40).unwrap()[0].to_vec(), [1, 0, 2, 0]);
+
         // Blocks copied by reference are shared.
         vdp.write_vdu(&buf(42, 0x19, &[40, 0, 0xFF, 0xFF]));
         vdp.write_vdu(&buf(42, 5, &[2, 3, 0, 9]));
         assert_eq!(vdp.buffers.get(40).unwrap()[0].to_vec(), [1, 0, 2, 9]);
+
         // A VDP variable read into a buffer, big-endian.
         vdp.write_vdu(&[23, 0, 0xF8, 0, 0x0F, 0x34, 0x12]);
         vdp.write_vdu(&buf(40, 0x30, &[0x81, 0, 0, 0, 0x0F]));
@@ -3037,12 +3301,14 @@ pub(crate) mod tests {
     #[test]
     fn buffer_calls_nested_too_deeply_are_skipped() {
         let mut vdp = booted_vdp(&[]);
+
         // Buffers 0-299 each print a letter, call the next and print again:
         // 256 can be nested.
         for i in 0..300u16 {
             let call = if i < 299 { buf(i + 1, 1, &[]) } else { vec![] };
             vdp.write_vdu(&bwrite(i, &[&[b'a'][..], &call, b"z"].concat()));
         }
+
         vdp.write_vdu(&buf(0, 1, &[]));
         let printed: String = text(&mut vdp).concat();
         assert_eq!(printed.matches('a').count(), 256);
@@ -3057,6 +3323,7 @@ pub(crate) mod tests {
             if vdp.hal().vdp_rx.is_empty() && vdp.injected.is_empty() {
                 break;
             }
+
             vdp.process_next();
         }
     }
@@ -3075,18 +3342,22 @@ pub(crate) mod tests {
         vdp.hal().vdp_rx.extend(lines(40));
         process_all(&mut vdp, 10_000);
         assert_eq!(vdp.processor_state, ProcessorState::PagedModePaused);
+
         // The rest of the output waits, unread, for flow control to hold
         // MOS back.
         assert_eq!(vdp.hal().vdp_rx.len(), lines(40).len() - lines(30).len());
+
         let t = text(&mut vdp);
         assert_eq!(t[0], "L1");
         assert_eq!(t[28], "L29");
+
         // Shift resumes, for another page.
         vdp.hal().keys.push_back(KeyEvent::down(0x12));
         vdp.process_next();
         assert!(vdp.processor_active());
         process_all(&mut vdp, 10_000);
         assert!(vdp.hal().vdp_rx.is_empty());
+
         let t = text(&mut vdp);
         assert_eq!(t[0], "L11");
         assert_eq!(t[28], "L39");
@@ -3099,9 +3370,11 @@ pub(crate) mod tests {
         vdp.hal().vdp_rx.extend(lines(31));
         process_all(&mut vdp, 10_000);
         assert!(!vdp.processor_active());
+
         vdp.hal().keys.push_back(KeyEvent::down(0x76));
         vdp.process_next();
         assert!(vdp.processor_active());
+
         vdp.hal().vdp_rx.extend([15]);
         vdp.hal().vdp_rx.extend(lines(100));
         process_all(&mut vdp, 10_000);
@@ -3114,6 +3387,7 @@ pub(crate) mod tests {
         let mut vdp = booted_vdp(&[23, 0, 0x9A]);
         process_all(&mut vdp, 100);
         assert_eq!(vdp.text.paged_mode, text::PAGED_TEMP_DISABLED);
+
         vdp.process_next();
         assert_eq!(vdp.text.paged_mode, text::PAGED_DISABLED);
     }
@@ -3123,14 +3397,17 @@ pub(crate) mod tests {
         let mut vdp = booted_vdp(&[]);
         vdp.write_vdu(&[23, 16, 6, 0, 30]);
         vdp.write_vdu(b"AB\r\nCD");
+
         let t = text(&mut vdp);
         assert_eq!(t[29], format!("{}BA", " ".repeat(38)));
         assert_eq!(t[28], format!("{}DC", " ".repeat(38)));
+
         // Directions down columns: the next character is below.
         vdp.write_vdu(&[23, 16, 8, 0, 12]);
         vdp.write_vdu(b"XY");
         let t = text(&mut vdp);
         assert_eq!((t[0].as_str(), t[1].as_str()), ("X", "Y"));
+
         // MOS is told the size along the cursor's rows.
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[23, 0, 0x86]);
@@ -3140,6 +3417,7 @@ pub(crate) mod tests {
     #[test]
     fn fonts_from_buffers_change_glyphs_and_cell_size() {
         let mut vdp = booted_vdp(&[]);
+
         // The system font, with 'A' drawn as 'B'.
         let mut data = font::system_font_bytes(&font::AGON_FONT);
         data.copy_within(8 * 66..8 * 67, 8 * 65);
@@ -3148,17 +3426,20 @@ pub(crate) mod tests {
         vdp.write_vdu(&[23, 0, 0x95, 0, 10, 0, 0]);
         vdp.write_vdu(b"A");
         assert_eq!(text(&mut vdp)[0], "B");
+
         // Made 16 tall, the screen holds 15 rows of it.
         vdp.hal().vdp_tx.clear();
         vdp.write_vdu(&[23, 0, 0x95, 2, 10, 0, 1, 16, 0]);
         assert_eq!(vdp.hal().vdp_tx[2..10], [64, 1, 240, 0, 40, 15, 64, 8]);
         assert_eq!(vdp.text.font_size(), (8, 16));
+
         // Clearing the buffer drops the font, but the context keeps it.
         vdp.write_vdu(&buf(10, 2, &[]));
         assert!(vdp.fonts.is_empty());
         assert_eq!(vdp.text.font_size(), (8, 16));
         vdp.write_vdu(&[23, 0, 0x95, 0, 0xFF, 0xFF, 0]);
         assert_eq!(vdp.text.font_size(), (8, 8));
+
         // A copy of the system font has its redefined characters.
         vdp.write_vdu(&[23, 0x41, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18]);
         vdp.write_vdu(&[23, 0, 0x95, 5, 11, 0]);
@@ -3173,6 +3454,7 @@ pub(crate) mod tests {
         assert_eq!(vdp.text.fg_index, 2);
         vdp.write_vdu(&[23, 0, 0xC8, 4]);
         assert_eq!(vdp.text.fg_index, 1);
+
         // A new stack starts as a copy; the old one is kept.
         vdp.write_vdu(&[23, 0, 0xC8, 0, 5, 17, 3]);
         assert_eq!(vdp.vdp_variable(0x0230), Some(5));
@@ -3182,9 +3464,11 @@ pub(crate) mod tests {
         assert_eq!(vdp.text.fg_index, 3);
         vdp.write_vdu(&[23, 0, 0xC8, 6]);
         assert_eq!(vdp.text.fg_index, 1);
+
         // Palette changes reach saved contexts.
         vdp.write_vdu(&[23, 0, 0xC8, 3, 19, 1, 12, 0, 0, 0, 23, 0, 0xC8, 4]);
         assert_eq!(vdp.text.fg, Rgb222::new(12));
+
         // A mode change keeps only stack 0's top, and cursor behaviour.
         vdp.write_vdu(&[23, 0, 0xC8, 3, 23, 16, 2, 0, 22, 8]);
         assert_eq!(vdp.text.behaviour.0, 2);
@@ -3198,6 +3482,7 @@ pub(crate) mod tests {
         let mut vdp = booted_vdp(&[23, 0, 0xFF]);
         process_all(&mut vdp, 100);
         vdp.hal().vdp_tx.clear();
+
         vdp.hal().vdp_rx.extend(input);
         process_all(&mut vdp, 10_000);
         vdp
@@ -3210,20 +3495,26 @@ pub(crate) mod tests {
     #[test]
     fn terminal_mode_takes_bytes_until_quit() {
         use vdu_terminal::TerminalState;
+
         let mut vdp = terminal_vdp(b"\x1b[2;3HAB\x07");
         assert_eq!(vdp.terminal_state, TerminalState::Enabled);
+
         // Mode 8, 320x240: the 4x6 font, 80x40.
         let t = vdp.terminal.as_ref().unwrap();
         assert_eq!((t.columns, t.rows), (80, 40));
         assert_eq!(term_char(&vdp, 3, 2), b'A');
+
         // VDU commands are not run, and nothing is sent.
         assert!(vdp.hal().vdp_tx.is_empty());
+
         vdp.hal().vdp_rx.extend(b"\x1b_#Q!$");
         process_all(&mut vdp, 1000);
         assert_eq!(vdp.terminal_state, TerminalState::Disabled);
         assert!(vdp.terminal.is_none());
+
         // The mode is set again: cleared, and MOS told.
         assert!(vdp.hal().vdp_tx.ends_with(&MODE_8_PACKET));
+
         vdp.hal().vdp_rx.extend(b"hi");
         process_all(&mut vdp, 1000);
         assert_eq!(text(&mut vdp)[0], "hi");
@@ -3232,14 +3523,18 @@ pub(crate) mod tests {
     #[test]
     fn terminal_mode_suspends_and_resumes() {
         use vdu_terminal::TerminalState;
+
         let mut vdp = terminal_vdp(b"abc\x1b_#S!$hi");
         assert_eq!(vdp.terminal_state, TerminalState::Suspended);
+
         // VDU commands again, from the next byte.
         assert_eq!(text(&mut vdp)[0], "hi");
+
         // Keys still go to the terminal.
         vdp.hal().keys.push_back(KeyEvent::down(0x1C));
         vdp.process_next();
         assert_eq!(vdp.hal().vdp_tx, b"a");
+
         vdp.hal().vdp_rx.extend([23, 0, 0xFF]);
         vdp.hal().vdp_rx.extend(b"d");
         process_all(&mut vdp, 1000);
@@ -3256,12 +3551,14 @@ pub(crate) mod tests {
             KeyEvent::down(0xE075),
             KeyEvent::up(0xE075),
         ]);
+
         vdp.hal()
             .mouse_reports
             .push_back(mouse::MouseReport::default());
         for _ in 0..5 {
             vdp.process_next();
         }
+
         assert_eq!(vdp.hal().vdp_tx, b"a\x1b[A");
     }
 
@@ -3276,12 +3573,14 @@ pub(crate) mod tests {
         // As agon-vdp: FabGL leaves the keyboard's code page at its font's.
         let mut vdp = terminal_vdp(b"\x1b_#Q!$");
         vdp.hal().vdp_tx.clear();
+
         // Shift-3: £ on the UK layout.
         vdp.hal()
             .keys
             .extend([KeyEvent::down(0x12), KeyEvent::down(0x26)]);
         vdp.process_next();
         vdp.process_next();
+
         // The second packet (after Shift's): 0x81, 4, keycode, ...
         assert_eq!(vdp.hal().vdp_tx[6..9], [0x81, 4, 0x9C]);
     }
@@ -3294,10 +3593,12 @@ pub(crate) mod tests {
             KeyEvent::down(0x11),
             KeyEvent::down(0x07),
         ]);
+
         for _ in 0..3 {
             vdp.process_next();
         }
         assert!(vdp.terminal.is_none());
+
         // As agon-vdp, the terminal sends the F12 first.
         let mut expected = b"\x1b[24~".to_vec();
         expected.extend_from_slice(&MODE_8_PACKET);

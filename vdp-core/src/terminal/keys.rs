@@ -12,13 +12,16 @@ impl Terminal {
         if self.recv_xoff {
             return;
         }
+
         if !item.down {
             self.last_pressed_key = vk::NONE;
             return;
         }
+
         if !self.key_autorepeat && self.last_pressed_key == item.vk {
             return;
         }
+
         self.last_pressed_key = item.vk;
         let ascii = item.ascii;
         if let Some(info) = self.term_info {
@@ -60,6 +63,7 @@ impl Terminal {
 
     fn ansi_key<H: TermHost>(&self, key: u16, ascii: u8, host: &mut H) {
         use vk::*;
+
         match key {
             UP => self.cursor_key(b'A', host),
             DOWN => self.cursor_key(b'B', host),
@@ -106,6 +110,7 @@ impl Terminal {
 
     fn vt52_key<H: TermHost>(&self, key: u16, ascii: u8, host: &mut H) {
         use vk::*;
+
         let keypad = |app: &'static [u8], numeric: &'static [u8]| {
             if self.keypad_application {
                 app
@@ -113,6 +118,7 @@ impl Terminal {
                 numeric
             }
         };
+
         let s: &[u8] = match key {
             UP => b"\x1BA",
             DOWN => b"\x1BB",
@@ -149,6 +155,7 @@ impl Terminal {
                 return;
             }
         };
+
         host.send(s);
     }
 }

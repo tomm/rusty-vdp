@@ -116,12 +116,15 @@ pub fn program(ports: [(u8, u8); PORTS]) -> Option<Vec<u32>> {
             RTC_GPIO_SHIFT + rtc_channel(dat)?,
         );
     }
+
     let mut a = Asm::new();
     a.label("entry").movi(R::R3, 0); // R3 = 0: base for mailbox access.
+
     for &(clk, dat) in &pins {
         release(&mut a, clk);
         release(&mut a, dat);
     }
+
     // Idle: send if asked, else wait for a device to start a frame. Kept
     // short: it must notice a start bit within the clock's low phase.
     a.label("idle");
@@ -129,19 +132,24 @@ pub fn program(ports: [(u8, u8); PORTS]) -> Option<Vec<u32>> {
         a.ld(R::R0, R::R3, mailbox(p).tx_req as u16)
             .jumpr(format!("go_tx{p}"), 1, Cond::Ge);
     }
+
     for (p, &(clk, _)) in pins.iter().enumerate() {
         read(&mut a, clk);
         a.jumpr(format!("go_rx{p}"), 1, Cond::Lt);
     }
+
     a.jump("idle");
+
     // Trampolines: the port code is beyond a relative jump's reach.
     for p in 0..PORTS {
         a.label(format!("go_tx{p}")).jump(format!("tx{p}"));
         a.label(format!("go_rx{p}")).jump(format!("rx{p}"));
     }
+
     for p in 0..PORTS {
         port_code(&mut a, p, pins[p], pins[1 - p].0);
     }
+
     let words = a.assemble().expect("PS/2 ULP program");
     assert!(words.len() <= MAILBOX_START, "PS/2 ULP program too long");
     Some(words)
@@ -185,16 +193,21 @@ fn port_code(a: &mut Asm, p: usize, (clk, dat): (u8, u8), other_clk: u8) {
     a.label(l("rx"));
     pull_low(a, other_clk);
     a.movi(R1, 0).movi(R2, 0);
+
     a.label(l("rx_bit"));
     read(a, dat);
     a.alu(Lsh, R0, R0, Operand::Reg(R2))
         .alu(Or, R1, R1, Operand::Reg(R0))
         .alu(Add, R2, R2, Operand::Imm(1));
+
     wait_clock(a, clk, &l("rx_wait_high"), true, &l("rx_high"), &l("end"));
+
     a.label(l("rx_high"))
         .mov(R0, R2)
         .jumpr(l("rx_done"), 11, Cond::Ge);
+
     wait_clock(a, clk, &l("rx_wait_low"), false, &l("rx_bit"), &l("end"));
+
     // Append R1 to the ring, unless it is full.
     a.label(l("rx_done"))
         .ld(R0, R3, mb.rx_head as u16)
@@ -207,6 +220,7 @@ fn port_code(a: &mut Asm, p: usize, (clk, dat): (u8, u8), other_clk: u8) {
         .st(R1, R0, mb.rx_ring as u16)
         .st(R2, R3, mb.rx_head as u16)
         .jump(l("end"));
+
     a.label(l("rx_overrun"))
         .ld(R0, R3, mb.rx_overrun as u16)
         .alu(Add, R0, R0, Operand::Imm(1))
@@ -222,6 +236,7 @@ fn port_code(a: &mut Asm, p: usize, (clk, dat): (u8, u8), other_clk: u8) {
     pull_low(a, dat);
     a.wait(40);
     release(a, clk);
+
     // The clock rises slowly once released (on the Agon Light 2, through
     // its level shifters): wait until it is high, or that rise would be
     // taken for the device's first clock and every bit sent a clock early.
@@ -233,6 +248,7 @@ fn port_code(a: &mut Asm, p: usize, (clk, dat): (u8, u8), other_clk: u8) {
         &l("tx_released"),
         &l("tx_fail"),
     );
+
     // Wait for the first clock, counting iterations in R2.
     a.label(l("tx_released"))
         .movi(R2, 0)
@@ -244,14 +260,18 @@ fn port_code(a: &mut Asm, p: usize, (clk, dat): (u8, u8), other_clk: u8) {
         .mov(R0, R2)
         .jumpr(l("tx_fail"), START_TIMEOUT, Cond::Ge)
         .jump(l("tx_wait_start"));
+
     a.label(l("tx_start")).movi(R2, 0); // R2: bit number from here
+
     a.label(l("tx_bit"))
         .alu(Rsh, R0, R1, Operand::Reg(R2))
         .alu(And, R0, R0, Operand::Imm(1))
         .jumpr(l("tx_one"), 1, Cond::Ge);
+
     pull_low(a, dat);
     a.jump(l("tx_next")).label(l("tx_one"));
     release(a, dat);
+
     a.label(l("tx_next")).alu(Add, R2, R2, Operand::Imm(1));
     wait_clock(
         a,
@@ -261,10 +281,12 @@ fn port_code(a: &mut Asm, p: usize, (clk, dat): (u8, u8), other_clk: u8) {
         &l("tx_high"),
         &l("tx_fail"),
     );
+
     // Data bits, parity and stop (released) sent: then the device's ack.
     a.label(l("tx_high"))
         .mov(R0, R2)
         .jumpr(l("tx_ack"), 10, Cond::Ge);
+
     wait_clock(
         a,
         clk,
@@ -273,6 +295,7 @@ fn port_code(a: &mut Asm, p: usize, (clk, dat): (u8, u8), other_clk: u8) {
         &l("tx_bit"),
         &l("tx_fail"),
     );
+
     a.label(l("tx_ack"));
     wait_clock(
         a,
@@ -282,13 +305,17 @@ fn port_code(a: &mut Asm, p: usize, (clk, dat): (u8, u8), other_clk: u8) {
         &l("tx_ack_seen"),
         &l("tx_fail"),
     );
+
     a.label(l("tx_ack_seen"));
     wait_clock(a, clk, &l("tx_ack_high"), true, &l("tx_ok"), &l("tx_fail"));
+
     a.label(l("tx_ok")).movi(R0, TX_OK).jump(l("tx_end"));
+
     a.label(l("tx_fail"));
     release(a, clk);
     release(a, dat);
     a.movi(R0, TX_FAILED);
+
     a.label(l("tx_end"))
         .st(R0, R3, mb.tx_status as u16)
         .movi(R0, 0)
@@ -329,6 +356,7 @@ mod tests {
     fn program_fits_and_uses_agon_pins() {
         let p = program(AGON).unwrap();
         assert!(p.len() < MAILBOX_START);
+
         assert_eq!(rtc_channel(33), Some(8));
         assert_eq!(rtc_channel(32), Some(9));
         assert_eq!(rtc_channel(26), Some(7));
@@ -342,6 +370,7 @@ mod tests {
         assert_eq!(a.tx_req, MAILBOX_START);
         assert!(a.rx_ring + RX_RING_LEN <= b.tx_req);
         assert_eq!(b.rx_ring + RX_RING_LEN, MEMORY_WORDS);
+
         // CONFIG_ULP_COPROC_RESERVE_MEM in agon-hal's sdkconfig.defaults.
         assert!(MEMORY_WORDS * 4 <= 2048);
     }
@@ -351,10 +380,13 @@ mod tests {
         // Odd parity: the parity bit makes the count of ones odd.
         assert_eq!(tx_frame(0x1C), 0x1C | 1 << 9); // 3 ones: parity 0
         assert_eq!(tx_frame(0xED), 0xED | 1 << 8 | 1 << 9); // 6 ones: parity 1
+
         let rx = |b: u8, parity: bool| u16::from(b) << 1 | u16::from(parity) << 9 | 1 << 10;
+
         assert_eq!(rx_frame_byte(rx(0x1C, false)), Some(0x1C));
         assert_eq!(rx_frame_byte(rx(0x1C, true)), None);
         assert_eq!(rx_frame_byte(rx(0xFA, true)), Some(0xFA));
+
         assert_eq!(rx_frame_byte(rx(0x1C, false) | 1), None); // bad start
         assert_eq!(rx_frame_byte(rx(0x1C, false) & !(1 << 10)), None); // bad stop
     }

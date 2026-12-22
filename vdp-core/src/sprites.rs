@@ -183,6 +183,7 @@ impl<H: Hal> RustyVdp<H> {
     fn sprite_mut(&mut self) -> &mut Sprite {
         let i = usize::from(self.sprites.current);
         let (visible, hardware) = (self.sprites.fresh_visible, self.sprites.fresh_hardware);
+
         if self.sprites.list.len() <= i {
             self.sprites.list.resize(
                 i + 1,
@@ -193,6 +194,7 @@ impl<H: Hal> RustyVdp<H> {
                 },
             );
         }
+
         &mut self.sprites.list[i]
     }
 
@@ -202,6 +204,7 @@ impl<H: Hal> RustyVdp<H> {
         if self.sprites.terminal_shown {
             return 0;
         }
+
         usize::from(self.sprites.active).min(self.sprites.list.len())
     }
 
@@ -217,11 +220,13 @@ impl<H: Hal> RustyVdp<H> {
     /// Save what is under `area` (clipped to the screen), if anything.
     fn save(&mut self, area: Rect) -> Option<Saved> {
         let vis = area.intersect(&self.screen_rect())?;
+
         let mut pixels = vec![0u8; (vis.width() * vis.height()) as usize];
         let w = vis.width() as usize;
         for (row, y) in pixels.chunks_mut(w).zip(vis.y1..) {
             self.hal.video_read_span(vis.x1 as u16, y as u16, row);
         }
+
         Some(Saved { area: vis, pixels })
     }
 
@@ -231,15 +236,18 @@ impl<H: Hal> RustyVdp<H> {
         if self.sprites.hidden {
             return;
         }
+
         self.sprites.hidden = true;
         let on_screen = self.active_count() > 0
             || (self.sprites.terminal_shown && !self.sprites.terminal.is_empty());
         self.sprites.hidden_at = on_screen.then(Instant::now);
+
         for i in (0..self.active_count()).rev() {
             if let Some(saved) = self.sprites.list[i].saved.take() {
                 self.restore(saved);
             }
         }
+
         for i in (0..self.sprites.terminal.len()).rev() {
             if let Some(saved) = self.sprites.terminal[i].saved.take() {
                 self.restore(saved);
@@ -253,19 +261,24 @@ impl<H: Hal> RustyVdp<H> {
         if !std::mem::take(&mut self.sprites.hidden) {
             return;
         }
+
         self.sprites.hidden_at = None;
         let screen = self.screen_rect();
+
         // Double-buffered modes draw sprites without saving what is under
         // them: programs redraw everything each frame.
         let save = !self.mode.double_buffered;
+
         for i in 0..self.active_count() {
             let s = &self.sprites.list[i];
             let Some(id) = s.frame().filter(|_| s.visible && !s.hardware) else {
                 continue;
             };
+
             let Some(bitmap) = self.bitmap(id) else {
                 continue;
             };
+
             let (x, y, paint) = (i32::from(s.x), i32::from(s.y), s.paint);
             let area = Rect::new(
                 x,
@@ -273,9 +286,11 @@ impl<H: Hal> RustyVdp<H> {
                 x + i32::from(bitmap.width) - 1,
                 y + i32::from(bitmap.height) - 1,
             );
+
             let Some(vis) = area.intersect(&screen) else {
                 continue;
             };
+
             if save {
                 let mut pixels = vec![0u8; (vis.width() * vis.height()) as usize];
                 let w = vis.width() as usize;
@@ -284,6 +299,7 @@ impl<H: Hal> RustyVdp<H> {
                 }
                 self.sprites.list[i].saved = Some(Saved { area: vis, pixels });
             }
+
             let pen: Pen = self.pen(crate::video::Rgb222::BLACK, paint, screen);
             self.draw_bitmap(id, x, y, crate::bitmaps::BitmapPaint { pen, solid: false });
         }
@@ -297,6 +313,7 @@ impl<H: Hal> RustyVdp<H> {
     fn show_terminal_sprites(&mut self, save: bool) {
         let screen = self.screen_rect();
         let pen: Pen = self.pen(crate::video::Rgb222::BLACK, 0, screen);
+
         for i in 0..self.sprites.terminal.len() {
             let s = &self.sprites.terminal[i];
             // FabGL does not check the frame: rusty-vdp draws nothing for
@@ -307,6 +324,7 @@ impl<H: Hal> RustyVdp<H> {
             let Some(bitmap) = frame.filter(|_| s.visible).cloned() else {
                 continue;
             };
+
             let (x, y) = (i32::from(s.x), i32::from(s.y));
             if save {
                 let area = Rect::new(
@@ -317,6 +335,7 @@ impl<H: Hal> RustyVdp<H> {
                 );
                 self.sprites.terminal[i].saved = self.save(area);
             }
+
             let paint = crate::bitmaps::BitmapPaint { pen, solid: false };
             self.draw_bitmap_data(&bitmap, x, y, paint);
         }
@@ -328,6 +347,7 @@ impl<H: Hal> RustyVdp<H> {
         self.hide_sprites();
         self.sprites.terminal = vec![TermSprite::default(); n.max(0) as usize];
         self.sprites.terminal_shown = true;
+
         self.sync_hw_sprites();
     }
 
@@ -342,6 +362,7 @@ impl<H: Hal> RustyVdp<H> {
         self.hide_sprites();
         self.sprites.terminal.clear();
         self.sprites.terminal_shown = false;
+
         self.sync_hw_sprites();
     }
 
@@ -369,11 +390,13 @@ impl<H: Hal> RustyVdp<H> {
         if self.sprites.active == n {
             return;
         }
+
         self.hide_sprites();
         // agon-vdp gives these to the display controller again.
         self.sprites.terminal_shown = false;
         self.sprites.active = n;
         self.show_sprites();
+
         self.sync_hw_sprites();
     }
 
@@ -386,15 +409,19 @@ impl<H: Hal> RustyVdp<H> {
             }
             self.refresh_sprites();
         }
+
         let hardware = self.is_vdp_variable_set(TESTFLAG_HW_SPRITES)
             && self.is_vdp_variable_set(VDPVAR_AUTO_HW_SPRITES);
+
         for s in &mut self.sprites.list {
             s.hardware = hardware;
             s.clear_frames();
         }
+
         self.sprites.fresh_visible = false;
         self.sprites.fresh_hardware = hardware;
         self.activate_sprites(0);
+
         self.sprites.current = 0;
     }
 
@@ -442,6 +469,7 @@ impl<H: Hal> RustyVdp<H> {
         if !self.frame_bitmap(id) {
             return;
         }
+
         let current = self.sprites.current;
         self.sprites.users.entry(id).or_default().push(current);
         self.sprite_mut().frames.push(id);
@@ -454,6 +482,7 @@ impl<H: Hal> RustyVdp<H> {
         if !self.frame_bitmap(id) {
             return;
         }
+
         let current = self.sprites.current;
         let s = self.sprite_mut();
         let Some(slot) = usize::try_from(s.current_frame)
@@ -462,6 +491,7 @@ impl<H: Hal> RustyVdp<H> {
         else {
             return;
         };
+
         *slot = id;
         self.sprites.users.entry(id).or_default().push(current);
     }
@@ -471,18 +501,22 @@ impl<H: Hal> RustyVdp<H> {
     /// (vdp-gl's `drawSpriteScanLine`).
     pub(crate) fn sync_hw_sprites(&mut self) {
         let mut list = Vec::new();
+
         for s in &self.sprites.list[..self.active_count()] {
             if !(s.hardware && s.visible) {
                 continue;
             }
+
             let Some(b) = s.frame().and_then(|id| self.bitmap(id)) else {
                 continue;
             };
+
             let rgba8888 = match b.format {
                 Format::Rgba8888 => true,
                 Format::Rgba2222 => false,
                 _ => continue,
             };
+
             list.push(HwSprite {
                 x: s.x,
                 y: s.y,
@@ -493,8 +527,10 @@ impl<H: Hal> RustyVdp<H> {
                 data: b.data.clone(),
             });
         }
+
         // The mouse cursor, over everything.
         list.extend(self.mouse_cursor_sprite());
+
         if list != self.sprites.hw_sent {
             self.hal.video_set_hw_sprites(&list);
             self.sprites.hw_sent = list;
@@ -559,6 +595,7 @@ impl<H: Hal> RustyVdp<H> {
                 let (Some(x), Some(y)) = (self.read_word_t(), self.read_word_t()) else {
                     return;
                 };
+
                 let (x, y) = (x as i16, y as i16);
                 let s = self.sprite_mut();
                 if cmd == 13 {
@@ -612,13 +649,17 @@ mod tests {
     #[test]
     fn frames() {
         let mut s = Sprite::default();
+
         assert!(s.visible);
         assert_eq!(s.frame(), None);
+
         s.frames = vec![5, 6];
         s.current_frame = 1;
         assert_eq!(s.frame(), Some(6));
+
         s.current_frame = -1;
         assert_eq!(s.frame(), None);
+
         s.clear_frames();
         assert!(!s.visible && s.frames.is_empty() && s.current_frame == 0);
     }

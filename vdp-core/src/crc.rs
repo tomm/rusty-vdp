@@ -21,6 +21,7 @@ impl Crc16 {
 
     pub(crate) fn add(&mut self, b: u8) {
         self.crc ^= u16::from(b) << 8;
+
         for _ in 0..8 {
             self.crc = if self.crc & 0x8000 != 0 {
                 (self.crc << 1) ^ self.poly
@@ -48,6 +49,7 @@ impl Crc32 {
 
     pub(crate) fn add(&mut self, b: u8) {
         self.crc ^= u32::from(b);
+
         for _ in 0..8 {
             self.crc = if self.crc & 1 != 0 {
                 (self.crc >> 1) ^ 0xEDB8_8320
@@ -71,12 +73,15 @@ mod tests {
         // The catalogue's check values: CRC-16/UMTS and CRC-32.
         let mut c16 = Crc16::new(0x8005);
         let mut c32 = Crc32::new();
+
         for &b in b"123456789" {
             c16.add(b);
             c32.add(b);
         }
+
         assert_eq!(c16.calc(), 0xFEE8);
         assert_eq!(c32.calc(), 0xCBF4_3926);
+
         c16.restart();
         assert_eq!(c16.calc(), 0);
     }

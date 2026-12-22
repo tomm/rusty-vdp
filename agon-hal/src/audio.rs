@@ -99,6 +99,7 @@ struct Shared {
 #[unsafe(link_section = ".iram1.audio_isr")]
 unsafe extern "C" fn isr(arg: *mut c_void) {
     use i2s::*;
+
     // SAFETY: arg is the leaked Shared; I2S0 is owned by the audio task,
     // which only touches the registers below before enabling this
     // interrupt or to change the clock.
@@ -106,15 +107,18 @@ unsafe extern "C" fn isr(arg: *mut c_void) {
         let s = &*(arg as *const Shared);
         let status = Regs::I2S0.read(INT_ST);
         Regs::I2S0.write(INT_CLR, status);
+
         if status & OUT_EOF_INT == 0 {
             return;
         }
+
         let desc = Regs::I2S0.read(OUT_EOF_DES_ADDR);
         let index = desc.wrapping_sub(s.descriptors) / size_of::<DmaDescriptor>() as u32;
         let task = s.task.load(Ordering::Relaxed);
         if task.is_null() {
             return;
         }
+
         let mut woken: BaseType_t = 0;
         xTaskGenericNotifyFromISR(
             task,
@@ -124,6 +128,7 @@ unsafe extern "C" fn isr(arg: *mut c_void) {
             ptr::null_mut(),
             &mut woken,
         );
+
         if woken != 0 {
             // portYIELD_FROM_ISR on Xtensa: switch to the audio task as
             // the interrupt returns.
@@ -147,6 +152,7 @@ impl Audio {
         let Some(pins) = self.pins.take() else {
             return;
         };
+
         let underruns = self.underruns.clone();
         let stalls = self.stalls.clone();
         let config = ThreadSpawnConfiguration {
@@ -156,8 +162,10 @@ impl Audio {
             pin_to_core: Some(Core::Core1),
             ..Default::default()
         };
+
         config.set().expect("audio task configuration");
         thread::spawn(move || run(pins, source, &underruns, &stalls));
+
         // Threads spawned from here on go on core 0, as the pthread default
         // (sdkconfig.defaults): core 1 is for video and audio only.
         ThreadSpawnConfiguration {
@@ -184,13 +192,16 @@ impl Audio {
 /// the remainder, the first found on a tie.
 fn dividers(rate: u32) -> (u32, u32, u32, u32) {
     let ideal = APB_CLOCK_HZ / f64::from(rate.max(1));
+
     let mut m = 1;
     while ideal / f64::from(m) >= 255.0 {
         m += 1;
     }
+
     let target = ideal / f64::from(m);
     let n = target as u32;
     let fraction = target - f64::from(n);
+
     let (mut best_a, mut best_b, mut best_error) = (1, 0, 1.0);
     for a in 1..64u32 {
         let b0 = (fraction * f64::from(a)) as u32;
@@ -204,6 +215,7 @@ fn dividers(rate: u32) -> (u32, u32, u32, u32) {
             }
         }
     }
+
     (n, best_b, best_a, m)
 }
 
@@ -213,6 +225,7 @@ fn dividers(rate: u32) -> (u32, u32, u32, u32) {
 /// Caller must own I2S0.
 unsafe fn set_rate(rate: u32) {
     use i2s::*;
+
     let (n, b, a, m) = dividers(rate);
     unsafe {
         // CLKA_ENA clear: the default (PLL) clock source, as vdp-gl.
@@ -238,14 +251,17 @@ unsafe fn enable_dac(pin: &Gpio25<'static>) {
         rtc_gpio_set_direction(gpio, rtc_gpio_mode_t_RTC_GPIO_MODE_DISABLED);
         rtc_gpio_pullup_dis(gpio);
         rtc_gpio_pulldown_dis(gpio);
+
         let set = |reg: u32, bits: u32| {
             let p = reg as *mut u32;
             p.write_volatile(p.read_volatile() | bits);
         };
+
         let clear = |reg: u32, bits: u32| {
             let p = reg as *mut u32;
             p.write_volatile(p.read_volatile() & !bits);
         };
+
         set(RTC_IO_PAD_DAC1, PDAC1_DAC_XPD_FORCE | PDAC1_XPD_DAC);
         clear(SENS_SAR_MEAS_CTRL2, SENS_SAR1_DAC_XPD_FSM);
         set(SENS_SAR_DAC_CTRL1, SENS_DAC_DIG_FORCE | SENS_DAC_CLK_INV);
@@ -263,15 +279,18 @@ fn fill(buffer: &mut [u16], samples: &[u8; SAMPLES]) {
 /// finishes them, forever.
 fn run(pins: AudioPins, source: AudioSource, underruns: &AtomicU32, stalls: &AtomicU32) {
     use i2s::*;
+
     let mut buffers: Vec<CapsBuffer<u16>> = (0..BUFFERS)
         .map(|_| CapsBuffer::dma(SAMPLES).expect("audio DMA buffer"))
         .collect();
     let mut descriptors = CapsBuffer::<DmaDescriptor>::dma(BUFFERS).expect("audio descriptors");
     let silence = [SILENCE; SAMPLES];
+
     for (i, b) in buffers.iter_mut().enumerate() {
         fill(b, &silence);
         descriptors[i].set(b.as_ptr().cast(), SAMPLES * 2, true);
     }
+
     let base = descriptors.as_ptr() as u32;
     for i in 0..BUFFERS {
         descriptors[i].next = base + ((i + 1) % BUFFERS * size_of::<DmaDescriptor>()) as u32;
@@ -283,6 +302,7 @@ fn run(pins: AudioPins, source: AudioSource, underruns: &AtomicU32, stalls: &Ato
         descriptors: base,
         task: AtomicPtr::new(task::current().expect("audio task handle")),
     }));
+
     let mut rate = source.sample_rate();
     // SAFETY: this task owns I2S0 and GPIO25 (pins), and keeps the
     // descriptors and buffers for good.
@@ -291,6 +311,7 @@ fn run(pins: AudioPins, source: AudioSource, underruns: &AtomicU32, stalls: &Ato
         Regs::I2S0.pulse(CONF, TX_RESET);
         Regs::I2S0.pulse(LC_CONF, OUT_RST);
         Regs::I2S0.pulse(CONF, TX_FIFO_RESET);
+
         // Right channel data on both (GPIO25 is the right), 16-bit
         // single-channel FIFO.
         Regs::I2S0.write(CONF_CHAN, 3 << TX_CHAN_MOD_S);
@@ -312,6 +333,7 @@ fn run(pins: AudioPins, source: AudioSource, underruns: &AtomicU32, stalls: &Ato
             &mut intr,
         );
         assert_eq!(err, ESP_OK, "audio interrupt");
+
         Regs::I2S0.write(INT_CLR, 0xffff_ffff);
         Regs::I2S0.write(INT_ENA, OUT_EOF_INT);
 
@@ -324,17 +346,20 @@ fn run(pins: AudioPins, source: AudioSource, underruns: &AtomicU32, stalls: &Ato
     let mut samples = [SILENCE; SAMPLES];
     // The buffer the DMA finishes next.
     let mut next = 0;
+
     loop {
         let Some(done) = task::wait_notification(STALL_TICKS) else {
             stalls.fetch_add(1, Ordering::Relaxed);
             continue;
         };
+
         let done = done.get();
         // Every finished buffer is refilled; if all of them finished
         // since the last wake, the DMA has gone round again on stale data.
         if done.count_ones() as usize >= BUFFERS {
             underruns.fetch_add(1, Ordering::Relaxed);
         }
+
         // Refill in the order they play, from the one due to finish next.
         let mut i = next;
         for _ in 0..BUFFERS {
@@ -345,7 +370,9 @@ fn run(pins: AudioPins, source: AudioSource, underruns: &AtomicU32, stalls: &Ato
             }
             i = (i + 1) % BUFFERS;
         }
+
         compiler_fence(Ordering::SeqCst);
+
         let new_rate = source.sample_rate();
         if new_rate != rate {
             rate = new_rate;

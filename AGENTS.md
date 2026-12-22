@@ -12,3 +12,4 @@
 - Seek to avoid a test suite run time exceeding 15 minutes, to keep iteration cycles quick.
 - Do increment the Cargo.toml workspace.package version -rev number, and `make firmware` before each commit.
 - Agon-HAL can be tested on fab-agon-emulator: `fab-agon-emulator --vdp firmware.bin`
+- Put a single blank line after a series of related lines of code, analogous to using paragraphs in a natural language, to aid readability.

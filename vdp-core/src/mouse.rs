@@ -133,17 +133,21 @@ impl MouseDecoder {
         {
             self.len = 0;
         }
+
         self.last = Some(now);
         if self.len == 0 && byte & 0x08 == 0 {
             return None;
         }
+
         self.bytes[self.len] = byte;
         self.len += 1;
         if self.len < self.packet_len {
             return None;
         }
+
         self.len = 0;
         let b = self.bytes;
+
         // 9-bit movement, the sign bits in the first byte.
         let axis = |v: u8, sign: u8| {
             if b[0] & sign != 0 {
@@ -152,6 +156,7 @@ impl MouseDecoder {
                 i16::from(v)
             }
         };
+
         Some(MouseReport {
             dx: axis(b[1], 0x10),
             dy: axis(b[2], 0x20),
@@ -166,13 +171,16 @@ fn isqrt(x: i32) -> i32 {
     if x < 1 {
         return 0;
     }
+
     let mut r = f64::from(x).sqrt() as i32;
     while r * r > x {
         r -= 1;
     }
+
     while (r + 1) * (r + 1) <= x {
         r += 1;
     }
+
     r
 }
 
@@ -181,6 +189,7 @@ fn isqrt(x: i32) -> i32 {
 fn accelerate(distance: i32, dt_us: i32, acc: i32) -> i32 {
     let vel = distance as f32 / dt_us as f32;
     let new_vel = vel + acc as f32 * vel * vel;
+
     (new_vel * dt_us as f32) as i32
 }
 
@@ -274,14 +283,17 @@ impl Mouse {
                 dx = dx * moved / distance;
                 dy = dy * moved / distance;
             }
+
             if dz != 0 {
                 let moved = accelerate(dz.abs(), dt, self.wheel_acc);
                 dz = dz * moved / dz.abs();
             }
         }
+
         let (w, h) = (i32::from(self.area.0), i32::from(self.area.1));
         self.x = (i32::from(self.x) + dx).clamp(0, (w - 1).max(0)) as i16;
         self.y = (i32::from(self.y) - dy).clamp(0, (h - 1).max(0)) as i16;
+
         self.wheel = dz as i8;
         self.last_move = Some(now);
     }
@@ -293,6 +305,7 @@ impl Mouse {
         if !self.visible {
             return None;
         }
+
         let (hotspot, width, height, rgba8888, data) = if Self::is_system_cursor(self.cursor) {
             let i = usize::from(self.cursor);
             let c = SYSTEM_CURSORS.get(i)?;
@@ -310,6 +323,7 @@ impl Mouse {
             let b = &c.bitmap;
             (c.hotspot, b.width, b.height, rgba8888, b.data.clone())
         };
+
         Some(HwSprite {
             x: self.x.wrapping_sub(hotspot.0 as i16),
             y: self.y.wrapping_sub(hotspot.1 as i16),
@@ -328,6 +342,7 @@ impl<H: Hal> RustyVdp<H> {
         let Some(command) = self.read_byte_t() else {
             return;
         };
+
         match command {
             MOUSE_ENABLE => {
                 let ok = self.enable_mouse();
@@ -336,6 +351,7 @@ impl<H: Hal> RustyVdp<H> {
                     "vdu_sys_mouse: mouse {}\n\r",
                     if ok { "enabled" } else { "enable failed" }
                 );
+
                 // A mouse packet with no movement says it is done.
                 self.clear_mouse_deltas();
             }
@@ -355,6 +371,7 @@ impl<H: Hal> RustyVdp<H> {
                 let Some(cursor) = self.read_word_t() else {
                     return;
                 };
+
                 if self.mouse.enabled {
                     self.set_mouse_cursor(cursor);
                 }
@@ -364,8 +381,10 @@ impl<H: Hal> RustyVdp<H> {
                 let (Some(x), Some(y)) = (self.read_word_t(), self.read_word_t()) else {
                     return;
                 };
+
                 self.set_vdp_variable(VDPVAR_MOUSE_XPOS_OS, x);
                 self.set_vdp_variable(VDPVAR_MOUSE_YPOS_OS, y);
+
                 self.clear_mouse_deltas();
             }
             MOUSE_SET_AREA => {
@@ -374,6 +393,7 @@ impl<H: Hal> RustyVdp<H> {
                         return;
                     }
                 }
+
                 // As agon-vdp, which does not implement it.
                 debug_log!(self, "vdu_sys_mouse: set area not supported\n\r");
             }
@@ -427,12 +447,14 @@ impl<H: Hal> RustyVdp<H> {
             }
             return true;
         }
+
         self.mouse.enabled = self.hal.mouse_command(MouseCommand::Enable);
         if self.mouse.enabled {
             self.show_mouse_cursor();
         } else {
             self.hide_mouse_cursor();
         }
+
         self.mouse.enabled
     }
 
@@ -464,14 +486,17 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             rate
         };
+
         if !SAMPLE_RATES.contains(&rate) {
             debug_log!(self, "vdu_sys_mouse: invalid sample rate {}\n\r", rate);
             return false;
         }
+
         let ok = self.hal.mouse_command(MouseCommand::SampleRate(rate));
         if ok {
             self.mouse.sample_rate = rate;
         }
+
         ok
     }
 
@@ -482,6 +507,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             resolution
         };
+
         if !(0..=3).contains(&resolution) {
             debug_log!(
                 self,
@@ -490,11 +516,14 @@ impl<H: Hal> RustyVdp<H> {
             );
             return false;
         }
+
         let resolution = resolution as u8;
         let ok = self.hal.mouse_command(MouseCommand::Resolution(resolution));
+
         if ok {
             self.mouse.resolution = resolution;
         }
+
         ok
     }
 
@@ -505,10 +534,12 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             scaling
         };
+
         if scaling > 2 {
             debug_log!(self, "setMouseScaling: invalid scaling {}\n\r", scaling);
             return false;
         }
+
         // As agon-vdp: FabGL sends PS/2's set scaling 1:1 (E6), then the
         // scaling as if it were a command, which the mouse refuses. So the
         // mouse is left at 1:1 and the command fails (PLATFORM-VDP-BUGS.md).
@@ -524,6 +555,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             acceleration
         };
+
         self.mouse.movement_acc = i32::from(acceleration);
     }
 
@@ -534,6 +566,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             acceleration
         };
+
         self.mouse.wheel_acc = acceleration as i32;
     }
 
@@ -560,6 +593,7 @@ impl<H: Hal> RustyVdp<H> {
         if self.mouse.visible && id == self.mouse.cursor {
             return;
         }
+
         if self.mouse.cursor_exists(id) {
             self.mouse.cursor = id;
             self.show_mouse_cursor();
@@ -577,6 +611,7 @@ impl<H: Hal> RustyVdp<H> {
                 self.show_mouse_cursor();
             }
         }
+
         if self.mouse.cursors.remove(&id).is_some() {
             self.sync_hw_sprites();
         }
@@ -591,6 +626,7 @@ impl<H: Hal> RustyVdp<H> {
                 self.show_mouse_cursor();
             }
         }
+
         self.mouse.cursors.clear();
         self.sync_hw_sprites();
     }
@@ -607,6 +643,7 @@ impl<H: Hal> RustyVdp<H> {
         self.mouse.x = x.min(w.saturating_sub(1)) as i16;
         self.mouse.y = y.min(h.saturating_sub(1)) as i16;
         self.sync_hw_sprites();
+
         (self.mouse.x, self.mouse.y)
     }
 
@@ -620,8 +657,10 @@ impl<H: Hal> RustyVdp<H> {
             m.x = (width >> 1) as i16;
             m.y = (height >> 1) as i16;
         }
+
         m.wheel = 0;
         m.buttons = 0;
+
         self.sync_hw_sprites();
     }
 
@@ -631,8 +670,10 @@ impl<H: Hal> RustyVdp<H> {
         if self.mouse.visible {
             self.show_mouse_cursor();
         }
+
         let (w, h) = (self.mode.info.width, self.mode.info.height);
         self.reset_mouse_positioner(w, h);
+
         if self.mouse.visible {
             self.update_mouse_vars(None);
         }
@@ -645,8 +686,10 @@ impl<H: Hal> RustyVdp<H> {
         if !self.mouse.enabled {
             return;
         }
+
         self.mouse.buttons = report.buttons & 7;
         self.mouse.apply_movement(&report, Instant::now());
+
         self.update_mouse_vars(Some((report.dx, report.dy)));
         self.call_callbacks(CALLBACK_MOUSE);
         self.process_event_queue();
@@ -657,10 +700,12 @@ impl<H: Hal> RustyVdp<H> {
     fn update_mouse_vars(&mut self, delta: Option<(i16, i16)>) {
         let m = &self.mouse;
         let (x, y, buttons, wheel) = (m.x, m.y, m.buttons, m.wheel);
+
         self.set_vdp_variable(VDPVAR_MOUSE_XPOS, x as u16);
         self.set_vdp_variable(VDPVAR_MOUSE_YPOS, y as u16);
         self.set_vdp_variable(VDPVAR_MOUSE_BUTTONS, u16::from(buttons));
         self.set_vdp_variable(VDPVAR_MOUSE_WHEEL, i16::from(wheel) as u16);
+
         let (dx, dy) = delta.unwrap_or((0, 0));
         self.set_vdp_variable(VDPVAR_MOUSE_DELTAX, dx as u16);
         self.set_vdp_variable(VDPVAR_MOUSE_DELTAY, dy as u16);
@@ -671,14 +716,17 @@ impl<H: Hal> RustyVdp<H> {
     /// variables after the "sending" callbacks have run.
     pub(crate) fn send_mouse_packet(&mut self) {
         self.call_callbacks(CALLBACK_SENDING_VDPP | u16::from(PACKET_MOUSE));
+
         let var = |v: &Self, id| v.vdp_variable(id).unwrap_or(0);
         let [xl, xh] = var(self, VDPVAR_MOUSE_XPOS_OS).to_le_bytes();
         let [yl, yh] = var(self, VDPVAR_MOUSE_YPOS_OS).to_le_bytes();
         let buttons = var(self, VDPVAR_MOUSE_BUTTONS) as u8;
         let wheel = var(self, VDPVAR_MOUSE_WHEEL) as u8;
+
         let [dxl, dxh] = var(self, VDPVAR_MOUSE_DELTAX_OS).to_le_bytes();
         let [dyl, dyh] = var(self, VDPVAR_MOUSE_DELTAY_OS).to_le_bytes();
         let packet = [xl, xh, yl, yh, buttons, wheel, dxl, dxh, dyl, dyh];
+
         self.write_packet(PACKET_MOUSE, &packet);
     }
 
@@ -686,6 +734,7 @@ impl<H: Hal> RustyVdp<H> {
     /// store, if anything.
     pub(crate) fn set_mouse_variable(&mut self, id: u16, value: u16) -> Option<u16> {
         let var = |v: &Self, id| v.vdp_variable(id).unwrap_or(0);
+
         match id {
             VDPVAR_MOUSE_CURSOR => {
                 self.set_mouse_cursor(value);
@@ -706,9 +755,11 @@ impl<H: Hal> RustyVdp<H> {
                 } else {
                     (var(self, VDPVAR_MOUSE_XPOS), value)
                 };
+
                 let (x, y) = self.set_mouse_pos(x, y);
                 let os = self.graphics.to_current(x, y);
                 self.queue_event(crate::events::Event::Mouse);
+
                 if id == VDPVAR_MOUSE_XPOS {
                     self.variables.insert(VDPVAR_MOUSE_XPOS_OS, os.0 as u16);
                     Some(x as u16)
@@ -756,9 +807,11 @@ impl<H: Hal> RustyVdp<H> {
                 } else {
                     (var(self, VDPVAR_MOUSE_XPOS_OS), value)
                 };
+
                 let screen = self.graphics.to_screen(ox as i16, oy as i16);
                 let (x, y) = self.set_mouse_pos(screen.0 as u16, screen.1 as u16);
                 self.queue_event(crate::events::Event::Mouse);
+
                 // A position kept on screen is given back in OS coordinates.
                 let now = self.graphics.to_current(x, y);
                 if x_axis {
@@ -773,32 +826,40 @@ impl<H: Hal> RustyVdp<H> {
                 let os = self
                     .graphics
                     .to_current(value as i16, var(self, VDPVAR_MOUSE_DELTAY) as i16);
+
                 self.variables.insert(VDPVAR_MOUSE_DELTAX_OS, os.0 as u16);
                 self.queue_event(crate::events::Event::Mouse);
+
                 Some(value)
             }
             VDPVAR_MOUSE_DELTAY => {
                 let os = self
                     .graphics
                     .to_current(var(self, VDPVAR_MOUSE_DELTAX) as i16, value as i16);
+
                 self.variables.insert(VDPVAR_MOUSE_DELTAY_OS, os.1 as u16);
                 self.queue_event(crate::events::Event::Mouse);
+
                 Some(value)
             }
             VDPVAR_MOUSE_DELTAX_OS => {
                 let screen = self
                     .graphics
                     .to_screen(value as i16, var(self, VDPVAR_MOUSE_DELTAY_OS) as i16);
+
                 self.variables.insert(VDPVAR_MOUSE_DELTAX, screen.0 as u16);
                 self.queue_event(crate::events::Event::Mouse);
+
                 Some(value)
             }
             VDPVAR_MOUSE_DELTAY_OS => {
                 let screen = self
                     .graphics
                     .to_screen(var(self, VDPVAR_MOUSE_DELTAX_OS) as i16, value as i16);
+
                 self.variables.insert(VDPVAR_MOUSE_DELTAY, screen.1 as u16);
                 self.queue_event(crate::events::Event::Mouse);
+
                 Some(value)
             }
             _ => Some(value),
@@ -846,6 +907,7 @@ mod tests {
             let r = isqrt(x);
             assert!(r * r <= x && (r + 1) * (r + 1) > x, "{x}");
         }
+
         assert_eq!(isqrt(-5), 0);
     }
 
@@ -853,8 +915,10 @@ mod tests {
     fn decoder_frames_packets() {
         let t = Instant::now();
         let mut d = MouseDecoder::new(false);
+
         assert_eq!(d.feed(0x09, t), None);
         assert_eq!(d.feed(5, t), None);
+
         assert_eq!(
             d.feed(0xFD, t),
             Some(MouseReport {
@@ -864,6 +928,7 @@ mod tests {
                 buttons: 1
             })
         );
+
         // Sign bits: -3 across, -2 up, right button.
         let r = [0x3A, 0xFD, 0xFE].map(|b| d.feed(b, t));
         assert_eq!(
@@ -875,6 +940,7 @@ mod tests {
                 buttons: 2
             })
         );
+
         // A wheel mouse: the fourth byte.
         let mut d = MouseDecoder::new(true);
         let r = [0x08, 0, 0, 0xFF].map(|b| d.feed(b, t));
@@ -885,14 +951,17 @@ mod tests {
     fn decoder_gets_back_in_step() {
         let t = Instant::now();
         let mut d = MouseDecoder::new(false);
+
         // Bytes from the middle of a packet are dropped until one that can
         // start a packet.
         assert_eq!(d.feed(0x05, t), None);
         assert_eq!(d.feed(0x00, t), None);
         assert!([0x08, 1, 2].map(|b| d.feed(b, t))[2].is_some());
+
         // A packet left unfinished for too long starts again.
         assert_eq!(d.feed(0x08, t), None);
         assert_eq!(d.feed(0x01, t), None);
+
         let later = t + Duration::from_millis(600);
         assert_eq!(d.feed(0x09, later), None);
         assert_eq!(d.feed(0x07, later), None);
@@ -908,25 +977,30 @@ mod tests {
             y: 240,
             ..Mouse::default()
         };
+
         let r = |dx, dy, dz| MouseReport {
             dx,
             dy,
             dz,
             buttons: 0,
         };
+
         // The first move, and any after half a second, are not accelerated.
         m.apply_movement(&r(10, 5, 0), t);
         assert_eq!((m.x, m.y), (330, 235));
         m.apply_movement(&r(10, 0, 0), t + Duration::from_millis(600));
         assert_eq!((m.x, m.y), (340, 235));
+
         // 20 counts in 10ms: v = 0.002 counts/us; v + 180 v^2 = 0.00272,
         // so 27 counts.
         m.apply_movement(&r(20, 0, 0), t + Duration::from_millis(610));
         assert_eq!(m.x, 367);
+
         // Wheel: 1 in 10ms: v = 0.0001; v + 60000 v^2 = 0.0007, so 7
         // exactly, but in single precision (as vdp-gl) just under: 6.
         m.apply_movement(&r(0, 0, 1), t + Duration::from_millis(620));
         assert_eq!(m.wheel, 6);
+
         // Kept on screen.
         m.apply_movement(&r(-500, -500, 0), t + Duration::from_secs(2));
         assert_eq!((m.x, m.y), (0, 479));

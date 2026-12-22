@@ -32,6 +32,7 @@ fn general_poll_handshake_over_vdp_serial() {
     for b in [65, 66, 23, 0, 0x80, 1] {
         mos.vdp_serial_tx.send(b).unwrap();
     }
+
     // GP packet echoing 1, then mode 0 information.
     assert_eq!(receive(&mos.vdp_serial_rx, 3), [0x80, 1, 1]);
     assert_eq!(

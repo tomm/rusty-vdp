@@ -17,6 +17,7 @@ pub fn configure(pin: i32, mode: GpioMode) {
     if !exists(pin) {
         return;
     }
+
     let mode = match mode {
         GpioMode::Disabled => sys::gpio_mode_t_GPIO_MODE_DISABLE,
         GpioMode::Input => sys::gpio_mode_t_GPIO_MODE_INPUT,
@@ -25,6 +26,7 @@ pub fn configure(pin: i32, mode: GpioMode) {
         GpioMode::InputOutputOpenDrain => sys::gpio_mode_t_GPIO_MODE_INPUT_OUTPUT_OD,
         GpioMode::InputOutput => sys::gpio_mode_t_GPIO_MODE_INPUT_OUTPUT,
     };
+
     // SAFETY: plain ESP-IDF calls on a pin that exists.
     unsafe {
         sys::esp_rom_gpio_pad_select_gpio(pin as u32);
@@ -64,6 +66,7 @@ pub fn adc_configure(bits: i32, attenuation: i32, pin: i32) {
         if (9..=12).contains(&bits) {
             sys::adc1_config_width(bits as sys::adc_bits_width_t);
         }
+
         if (0..=3).contains(&attenuation) {
             sys::adc1_config_channel_atten(channel, attenuation as sys::adc_atten_t);
         }

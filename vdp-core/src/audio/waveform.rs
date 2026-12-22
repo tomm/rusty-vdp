@@ -97,6 +97,7 @@ impl Oscillator {
             }
             return i32::from(self.last);
         }
+
         let sample = self.shape.level(self.phase >> 11) * i32::from(volume) / 127;
         self.last = sample as i8;
         self.phase = self.phase.wrapping_add(self.step) & 0x7FFFF;
@@ -145,6 +146,7 @@ impl VicNoise {
                 if self.lfsr & 1 != 0 {
                     self.out = (self.out << 1) | !(self.out >> 7);
                 }
+
                 let feedback =
                     (self.lfsr >> 2) ^ (self.lfsr >> 11) ^ (self.lfsr >> 13) ^ (self.lfsr >> 14);
                 self.lfsr = (self.lfsr << 1) | (feedback & 1);
@@ -197,6 +199,7 @@ impl SamplePlayer {
         } else {
             1.0
         };
+
         pitch * (f64::from(self.sample.rate) / f64::from(rate))
     }
 
@@ -219,6 +222,7 @@ impl SamplePlayer {
         if self.repeat_count == 0 {
             self.seek(self.sample.repeat_start() as u32);
         }
+
         i32::from(value)
     }
 
@@ -230,6 +234,7 @@ impl SamplePlayer {
             self.current = self.next_source();
             self.fraction -= 1.0;
         }
+
         let blend = f64::from(self.current) * self.fraction
             + f64::from(self.previous) * (1.0 - self.fraction);
         self.fraction += self.advance;
@@ -391,6 +396,7 @@ mod tests {
         // 256 Hz at 16384 Hz: four cycle steps per sample.
         let mut w = playing(Shape::Square { duty: 127 }, 256, 127);
         let s = take(&mut w, 128);
+
         assert_eq!(&s[..32], &[127; 32]);
         assert_eq!(&s[32..64], &[-127; 32]);
         assert_eq!(&s[64..], &s[..64]);
@@ -413,6 +419,7 @@ mod tests {
     fn sawtooth_and_triangle_ramps() {
         let mut saw = playing(Shape::Sawtooth, 64, 127); // one step per sample
         assert_eq!(take(&mut saw, 3), [-128, -127, -126]);
+
         let mut tri = playing(Shape::Triangle, 64, 127);
         let t = take(&mut tri, 256);
         assert_eq!((t[0], t[63], t[64], t[127]), (-127, -1, 0, 126));
@@ -432,6 +439,7 @@ mod tests {
         let mut w = Waveform::noise();
         w.set_rate(16384);
         w.set_volume(127);
+
         // 0xFAB7 shifts right with taps 0xB400 on a 1 bit out.
         let next = (0xFAB7u16 >> 1) ^ 0xB400;
         assert_eq!(w.next(), 127 - i32::from(next >> 8));
@@ -444,6 +452,7 @@ mod tests {
         w.set_frequency(120);
         w.set_volume(127);
         let s = take(&mut w, 2000);
+
         assert!(s.iter().all(|v| (-128..=127).contains(v)));
         assert!(s.iter().any(|&v| v != s[0]));
     }

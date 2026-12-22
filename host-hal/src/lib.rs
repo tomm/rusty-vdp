@@ -92,11 +92,13 @@ impl HostHALConnector {
     pub fn reset_vdp(&self, timeout: Duration) -> bool {
         // From a reset that timed out, taken since.
         while self.reset_done_rx.try_recv().is_ok() {}
+
         // A full channel already holds a reset request.
         let _ = self.reset_tx.try_send(());
         if self.reset_done_rx.recv_timeout(timeout).is_err() {
             return false;
         }
+
         while self.vdp_serial_rx.try_recv().is_ok() {}
         true
     }
@@ -123,6 +125,7 @@ pub fn serve(mut vdp: RustyVdp<HostHAL>, mode: Option<u8>) -> ! {
         if !payload.is::<Reset>() {
             panic::resume_unwind(payload);
         }
+
         vdp = RustyVdp::with_hal(vdp.into_hal());
         boot(&mut vdp, mode);
     }
@@ -220,8 +223,10 @@ impl HostHAL {
         while self.input_rx.try_recv().is_ok() {}
         while self.dbg_serial_rx.try_recv().is_ok() {}
         while self.reset_rx.try_recv().is_ok() {}
+
         self.mouse_enabled = false;
         self.debug = debug::DebugCounters::default();
+
         let _ = self.reset_done_tx.try_send(());
         // Not `panic!`: no panic message, the hook is not run.
         panic::resume_unwind(Box::new(Reset))
@@ -245,6 +250,7 @@ impl HostHAL {
         let (reset_tx, reset_rx) = crossbeam_channel::bounded(1);
         let (reset_done_tx, reset_done_rx) = crossbeam_channel::bounded(1);
         let audio = HostAudio::default();
+
         // One forwarder per source keeps the connector's plain channels
         // while letting the VDP wait on both at once. They end when the
         // connector's senders are dropped.
@@ -252,6 +258,7 @@ impl HostHAL {
         forward(vdp_rx, input_tx.clone(), Input::Serial);
         forward(key_rx, input_tx.clone(), Input::Key);
         forward(mouse_report_rx, input_tx, Input::Mouse);
+
         let connector = HostHALConnector {
             vdp_serial_tx: mos_tx,
             vdp_serial_rx: mos_rx,
@@ -266,6 +273,7 @@ impl HostHAL {
             reset_tx: reset_tx.clone(),
             reset_done_rx,
         };
+
         let hal = Self {
             dbg_serial_rx: dbg_serial_esp32_rx,
             dbg_serial_tx: dbg_serial_esp32_tx,
@@ -282,6 +290,7 @@ impl HostHAL {
             _reset_tx: reset_tx,
             reset_done_tx,
         };
+
         (hal, connector)
     }
 }
@@ -320,6 +329,7 @@ impl Hal for HostHAL {
         if let Some(b) = self.held_serial.pop_front() {
             return Some(Input::Serial(b));
         }
+
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -362,6 +372,7 @@ impl Hal for HostHAL {
             MouseCommand::Disable => self.mouse_enabled = false,
             _ => {}
         }
+
         let _ = self.mouse_tx.send(command);
         true
     }

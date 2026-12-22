@@ -70,14 +70,17 @@ mod tests {
     fn xterm_colours() {
         assert_eq!(xterm(1), [128, 0, 0]);
         assert_eq!(xterm(9), [255, 0, 0]);
+
         // Cube: 16 black, 196 red (5,0,0), 21 blue, 231 white.
         assert_eq!(xterm(16), [0, 0, 0]);
         assert_eq!(xterm(196), [255, 0, 0]);
         assert_eq!(xterm(21), [0, 0, 255]);
         assert_eq!(xterm(231), [255, 255, 255]);
+
         // 95 is nearer 85; 135 nearer 170; 175 nearer 170; 215 nearer 255.
         assert_eq!(xterm(16 + 36 + 12 + 3), [85, 170, 170]);
         assert_eq!(xterm(16 + 3 * 36 + 4 * 6), [170, 255, 0]);
+
         // Greys: 8 and 238 go to 0 and 255; 128 to 170.
         assert_eq!(xterm(232), [0, 0, 0]);
         assert_eq!(xterm(255), [255, 255, 255]);

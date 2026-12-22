@@ -86,9 +86,11 @@ impl<H: Hal> RustyVdp<H> {
             self.set_vdu_variable(id & VDPVAR_VDU_VARIABLES_MASK, value);
             return;
         }
+
         if self.set_rtc_variable(id, value) {
             return;
         }
+
         let leds = self.keyboard.leds();
         match id {
             VDPVAR_FREEPSRAM_LOW | VDPVAR_FREEPSRAM_HIGH | VDPVAR_BUFFERS_USED => return,
@@ -116,6 +118,7 @@ impl<H: Hal> RustyVdp<H> {
                     VDPVAR_KEYBOARD_LED_CAPS => Leds { caps: on, ..leds },
                     _ => Leds { scroll: on, ..leds },
                 };
+
                 self.keyboard.set_leds(leds);
                 self.update_keyboard_state();
                 return;
@@ -142,6 +145,7 @@ impl<H: Hal> RustyVdp<H> {
                 // And the packed modifiers follow each.
                 let bit = 1 << (id - VDPVAR_KEYEVENT_CTRL);
                 let m = self.variables.entry(VDPVAR_KEYEVENT_MODIFIERS).or_insert(0);
+
                 if value == 0 {
                     *m &= !bit;
                 } else {
@@ -155,6 +159,7 @@ impl<H: Hal> RustyVdp<H> {
             VDPVAR_KEYMAP_START..=VDPVAR_KEYMAP_END => return,
             _ => {}
         }
+
         self.variables.insert(id, value);
     }
 
@@ -165,12 +170,15 @@ impl<H: Hal> RustyVdp<H> {
             self.set_vdp_variable(id, 0);
             return;
         }
+
         if id == VDPVAR_FULL_DUPLEX {
             self.hal.vdp_serial_set_full_duplex(false);
         }
+
         if id == VDPVAR_ECHO {
             self.set_echo(false);
         }
+
         if !self.clear_mouse_variable(id) {
             self.variables.remove(&id);
         }
@@ -181,14 +189,18 @@ impl<H: Hal> RustyVdp<H> {
         if (VDPVAR_VDU_VARIABLES_START..=VDPVAR_VDU_VARIABLES_END).contains(&id) {
             return self.vdu_variable(id & VDPVAR_VDU_VARIABLES_MASK);
         }
+
         if let Some(v) = self.rtc_variable(id) {
             return Some(v);
         }
+
         if let Some(&v) = self.variables.get(&id) {
             return Some(v);
         }
+
         let leds = self.keyboard.leds();
         let free_psram = || self.hal.free_psram();
+
         Some(match id {
             VDPVAR_FREEPSRAM_LOW => free_psram() as u16,
             VDPVAR_FREEPSRAM_HIGH => (free_psram() >> 16) as u16,
@@ -226,6 +238,7 @@ impl<H: Hal> RustyVdp<H> {
         self.set_vdp_variable(VDPVAR_KEYEVENT_VK, item.vk);
         self.set_vdp_variable(VDPVAR_KEYEVENT_DOWN, item.down.into());
         self.set_vdp_variable(VDPVAR_KEYEVENT_MODIFIERS, item.modifiers.bits().into());
+
         for (i, &pair) in item.scancode.as_chunks::<2>().0.iter().enumerate() {
             let v = u16::from_le_bytes(pair);
             self.set_vdp_variable(VDPVAR_KEYEVENT_SCANCODE1 + i as u16, v);
@@ -236,6 +249,7 @@ impl<H: Hal> RustyVdp<H> {
     /// the key event variables after the "sending" callbacks have run.
     pub(crate) fn send_keyboard_packet(&mut self) {
         self.call_callbacks(CALLBACK_SENDING_VDPP | u16::from(PACKET_KEYCODE));
+
         let var = |v: &Self, id| v.vdp_variable(id).unwrap_or(0) as u8;
         let packet = [
             var(self, VDPVAR_KEYEVENT_KEYCODE),
@@ -243,6 +257,7 @@ impl<H: Hal> RustyVdp<H> {
             var(self, VDPVAR_KEYEVENT_VK),
             var(self, VDPVAR_KEYEVENT_DOWN),
         ];
+
         self.write_packet(PACKET_KEYCODE, &packet);
     }
 }
@@ -268,8 +283,10 @@ mod tests {
         let mut vdp = booted_vdp(&[]);
         set(&mut vdp, VDPVAR_FULL_DUPLEX, 1);
         assert_eq!(vdp.vdp_variable(VDPVAR_FULL_DUPLEX), Some(1));
+
         set(&mut vdp, VDPVAR_FULL_DUPLEX, 0);
         assert_eq!(vdp.vdp_variable(VDPVAR_FULL_DUPLEX), Some(0));
+
         set(&mut vdp, VDPVAR_FULL_DUPLEX, 0x100);
         let [il, ih] = VDPVAR_FULL_DUPLEX.to_le_bytes();
         vdp.write_vdu(&[23, 0, 0xF9, il, ih]);
@@ -281,8 +298,10 @@ mod tests {
     fn key_events_and_keymap() {
         let mut vdp = booted_vdp(&[]);
         let a = vk::lower(b'a');
+
         key(&mut vdp, KeyEvent::down(0x1C));
         let ascii = u16::from(b'a');
+
         assert_eq!(
             vdp.vdp_variable(VDPVAR_KEYEVENT_KEYCODE),
             Some(ascii | ascii << 8)
@@ -294,11 +313,13 @@ mod tests {
             vdp.vdp_variable(VDPVAR_KEYMAP_START + a),
             Some(1 | ascii << 8)
         );
+
         key(&mut vdp, KeyEvent::up(0x1C));
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYEVENT_DOWN), Some(0));
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYEVENT_SCANCODE1), Some(0x1CF0));
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYEVENT_SCANCODE1 + 1), Some(0));
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYMAP_START + a), Some(ascii << 8));
+
         // An extended key; the bytes of a longer earlier code stay.
         key(&mut vdp, KeyEvent::up(0xE06B));
         key(&mut vdp, KeyEvent::down(0x1C));
@@ -307,6 +328,7 @@ mod tests {
             vdp.vdp_variable(VDPVAR_KEYEVENT_SCANCODE1 + 1),
             Some(0x006B)
         );
+
         // Keymap entries cannot be set.
         set(&mut vdp, VDPVAR_KEYMAP_START + a, 0);
         assert_eq!(
@@ -320,15 +342,18 @@ mod tests {
         let mut vdp = booted_vdp(&[]);
         set(&mut vdp, VDPVAR_KEYEVENT_KEYCODE, u16::from(b'x'));
         assert!(vdp.hal().vdp_tx.is_empty());
+
         set(&mut vdp, VDPVAR_KEYEVENT_MODIFIERS, 0b10);
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYEVENT_CTRL + 1), Some(1));
         set(&mut vdp, VDPVAR_KEYEVENT_VK, 0x1234);
         assert_eq!(vdp.hal().vdp_tx, [0x81, 4, b'x', 0b10, 0x34, 0]);
         vdp.hal().vdp_tx.clear();
+
         // Each modifier on its own: the packed ones follow.
         set(&mut vdp, VDPVAR_KEYEVENT_CTRL, 1);
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYEVENT_MODIFIERS), Some(0b11));
         assert_eq!(vdp.hal().vdp_tx, [0x81, 4, b'x', 0b11, 0x34, 0]);
+
         vdp.write_vdu(&[23, 0, 0xF9, 0x63, 2]);
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYEVENT_MODIFIERS), Some(0));
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYEVENT_CTRL + 1), Some(0));
@@ -340,12 +365,15 @@ mod tests {
         assert_eq!(vdp.vdp_variable(VDPVAR_FREEPSRAM_LOW), Some(0));
         assert_eq!(vdp.vdp_variable(VDPVAR_FREEPSRAM_HIGH), Some(64));
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYBOARD_LAYOUT), Some(0));
+
         set(&mut vdp, VDPVAR_KEYBOARD_LAYOUT, 2);
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYBOARD_LAYOUT), Some(2));
         set(&mut vdp, VDPVAR_KEYBOARD_LAYOUT, 200);
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYBOARD_LAYOUT), Some(0));
+
         set(&mut vdp, VDPVAR_KEYBOARD_CTRL_KEYS, 0);
         assert!(!vdp.control_keys);
+
         set(&mut vdp, VDPVAR_KEYBOARD_REP_DELAY, 750);
         set(&mut vdp, VDPVAR_KEYBOARD_REP_RATE, 2);
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYBOARD_REP_DELAY), Some(750));
@@ -353,6 +381,7 @@ mod tests {
             vdp.vdp_variable(VDPVAR_KEYBOARD_REP_RATE),
             Some(vdp.kb_repeat.1)
         );
+
         set(&mut vdp, VDPVAR_KEYBOARD_LED_CAPS, 1);
         assert_eq!(vdp.vdp_variable(VDPVAR_KEYBOARD_LED), Some(0b010));
         set(&mut vdp, VDPVAR_KEYBOARD_LED, 0b101);
@@ -370,7 +399,9 @@ mod tests {
                 .map(|id| vdp.vdp_variable(id).unwrap())
                 .collect::<Vec<_>>()
         };
+
         assert_eq!(last(&vdp), [255, 0, 0, 3, 0x30, 32768, 32768]);
+
         vdp.write_vdu(&[20]);
         assert_eq!(last(&vdp), [0, 0, 0, 255, 255, 32768, 32768]);
     }

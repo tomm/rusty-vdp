@@ -61,8 +61,10 @@ fn sens_start_force(update: impl FnOnce(u32) -> u32) {
 /// any [`Port`] is used; the pins must be the caller's.
 pub fn start_ulp() {
     let program = ps2::program(PINS).expect("PS/2 pins are RTC GPIOs");
+
     for gpio in PINS.iter().flat_map(|&(clk, dat)| [clk, dat]) {
         let pin = sys::gpio_num_t::from(gpio);
+
         // Open collector, driven by the ULP: output level 0, pulled low
         // by enabling the output and released by disabling it. The pull-up
         // keeps an empty connector's lines high.
@@ -75,6 +77,7 @@ pub fn start_ulp() {
             sys::rtc_gpio_pulldown_dis(pin);
         }
     }
+
     // Stop a ULP left running by a software reset, then load.
     sens_start_force(|r| r & !SENS_ULP_CP_START_TOP);
     for n in 0..ps2::MEMORY_WORDS {
@@ -83,6 +86,7 @@ pub fn start_ulp() {
     for (n, &word) in program.iter().enumerate() {
         rtc_write(ps2::PROGRAM_START + n, word);
     }
+
     let entry = (ps2::PROGRAM_START as u32) << SENS_PC_INIT_SHIFT;
     sens_start_force(|r| (r & !SENS_PC_INIT_MASK) | entry | SENS_ULP_CP_FORCE_START_TOP);
     sens_start_force(|r| r | SENS_ULP_CP_START_TOP);
@@ -157,22 +161,27 @@ impl Port {
     pub fn poll(&mut self, mut byte: impl FnMut(u8)) -> u32 {
         let mb = self.mailbox;
         let head = rtc_read(mb.rx_head) as usize & (ps2::RX_RING_LEN - 1);
+
         if self.tail != head {
             while self.tail != head {
                 let frame = rtc_read(mb.rx_ring + self.tail) as u16;
                 self.tail = (self.tail + 1) % ps2::RX_RING_LEN;
+
                 if self.recent_frames.len() == 8 {
                     self.recent_frames.pop_front();
                 }
                 self.recent_frames.push_back(frame);
+
                 match ps2::rx_frame_byte(frame) {
                     Some(b) => byte(b),
                     None => self.bad_frames += 1,
                 }
             }
+
             // Free the entries for the ULP.
             rtc_write(mb.rx_tail, self.tail as u32);
         }
+
         let overruns = rtc_read(mb.rx_overrun) as u16;
         let lost = overruns.wrapping_sub(self.overruns);
         self.overruns = overruns;
@@ -185,17 +194,21 @@ impl Port {
         rtc_write(mb.tx_status, 0);
         rtc_write(mb.tx_frame, u32::from(ps2::tx_frame(byte)));
         rtc_write(mb.tx_req, 1);
+
         let deadline = Instant::now() + SEND_TIMEOUT;
         while rtc_read(mb.tx_req) & 0xFFFF != 0 {
             if Instant::now() >= deadline {
                 rtc_write(mb.tx_req, 0);
                 return Err(SendError::UlpNotRunning);
             }
+
             self.pace.pause();
         }
+
         if rtc_read(mb.tx_status) & 0xFFFF != u32::from(ps2::TX_OK) {
             return Err(SendError::NoClock);
         }
+
         Ok(())
     }
 

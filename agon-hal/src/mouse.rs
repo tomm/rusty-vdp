@@ -92,6 +92,7 @@ impl Mouse {
         let (report_tx, report_rx) = mpsc::sync_channel(REPORT_QUEUE);
         let (log_tx, log_rx) = mpsc::channel();
         let dropped = Arc::new(AtomicU32::new(0));
+
         let config = ThreadSpawnConfiguration {
             name: Some(c"ps2mouse"),
             stack_size: TASK_STACK,
@@ -100,6 +101,7 @@ impl Mouse {
             ..Default::default()
         };
         config.set().expect("mouse task configuration");
+
         let thread_dropped = dropped.clone();
         thread::spawn(move || {
             let mut device = Device {
@@ -116,12 +118,14 @@ impl Mouse {
             };
             device.run(request_rx);
         });
+
         ThreadSpawnConfiguration {
             pin_to_core: Some(Core::Core0),
             ..Default::default()
         }
         .set()
         .expect("default task configuration");
+
         Self {
             _clk: clk,
             _dat: dat,
@@ -138,6 +142,7 @@ impl Mouse {
         if self.requests.send((command, reply_tx)).is_err() {
             return false;
         }
+
         reply_rx.recv_timeout(COMMAND_TIMEOUT).unwrap_or(false)
     }
 
@@ -195,6 +200,7 @@ impl Device {
     fn run(&mut self, requests: Receiver<Request>) {
         thread::sleep(POWER_ON_DELAY);
         self.present = self.reset();
+
         self.log(if self.present {
             format!(
                 "PS/2 mouse OK{}\r\n",
@@ -203,6 +209,7 @@ impl Device {
         } else {
             "PS/2 mouse not found\r\n".into()
         });
+
         loop {
             match requests.recv_timeout(POLL) {
                 Ok((command, reply)) => {
@@ -212,6 +219,7 @@ impl Device {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
+
             self.poll();
         }
     }
@@ -221,6 +229,7 @@ impl Device {
     fn poll(&mut self) {
         self.fill();
         let now = Instant::now();
+
         while let Some(b) = self.pending.pop_front() {
             if self.reporting {
                 if let Some(report) = self.decoder.feed(b, now) {
@@ -260,9 +269,11 @@ impl Device {
             self.present = self.reset();
             return self.present;
         }
+
         if !self.present {
             return false;
         }
+
         let result = match command {
             MouseCommand::Enable => self.send(PS2_ENABLE_REPORTING).map(|()| {
                 self.decoder.restart();
@@ -281,9 +292,11 @@ impl Device {
             }),
             MouseCommand::Reset => unreachable!(),
         };
+
         if let Err(e) = result {
             self.log(format!("PS/2 mouse: {command:?} failed: {e:?}\r\n"));
         }
+
         result.is_ok()
     }
 
@@ -294,6 +307,7 @@ impl Device {
             if attempt > 1 {
                 thread::sleep(RESET_RETRY_DELAY);
             }
+
             match self.reset_once() {
                 Ok(()) => {
                     thread::sleep(RESET_SETTLE);
@@ -329,6 +343,7 @@ impl Device {
             Some(PS2_BAT_OK) => {}
             other => return Err(CommandError::SelfTest(other)),
         }
+
         // Its ID (0) follows.
         self.reply(REPLY_TIMEOUT);
         Ok(())
@@ -340,13 +355,16 @@ impl Device {
         self.send_arg(PS2_SET_SAMPLE_RATE, 200)?;
         self.send_arg(PS2_SET_SAMPLE_RATE, 100)?;
         self.send_arg(PS2_SET_SAMPLE_RATE, 80)?;
+
         self.send(PS2_GET_ID)?;
         self.wheel = self.reply(REPLY_TIMEOUT) == Some(ID_WHEEL);
         self.decoder = MouseDecoder::new(self.wheel);
+
         self.send_arg(PS2_SET_SAMPLE_RATE, 60)?;
         if self.reporting {
             self.send(PS2_ENABLE_REPORTING)?;
         }
+
         Ok(())
     }
 
@@ -363,6 +381,7 @@ impl Device {
     fn send(&mut self, byte: u8) -> Result<(), CommandError> {
         self.poll();
         self.decoder.restart();
+
         let mut reply = None;
         for _ in 0..2 {
             self.port.send(byte).map_err(CommandError::Send)?;
@@ -371,6 +390,7 @@ impl Device {
                 break;
             }
         }
+
         match reply {
             Some(PS2_ACK) => Ok(()),
             other => Err(CommandError::NoAck(other)),
@@ -385,9 +405,11 @@ impl Device {
             if let Some(b) = self.pending.pop_front() {
                 return Some(b);
             }
+
             if Instant::now() >= deadline {
                 return None;
             }
+
             self.port.pace().pause();
         }
     }

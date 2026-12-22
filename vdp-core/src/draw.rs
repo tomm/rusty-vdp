@@ -76,6 +76,7 @@ impl LineStyle {
             self.pattern = DEFAULT_PATTERN;
             self.offset = 0;
         }
+
         self.length = n.min(64);
         self.mode_length = if n == 0 { 8 } else { n.min(64) };
     }
@@ -92,6 +93,7 @@ impl LineStyle {
         if self.length == 0 {
             return true;
         }
+
         let i = self.offset % self.length;
         self.offset = (i + 1) % self.length;
         self.pattern[usize::from(i / 8)] & (0x80 >> (i % 8)) != 0
@@ -139,9 +141,11 @@ fn omit_ends(mut p1: i32, mut p2: i32, omit_first: bool, omit_last: bool) -> (i3
     if omit_first {
         p1 += if p2 > p1 { 1 } else { -1 };
     }
+
     if omit_last {
         p2 += if p2 > p1 { -1 } else { 1 };
     }
+
     (p1, p2)
 }
 
@@ -153,6 +157,7 @@ pub(crate) fn line_points(a: (i32, i32), b: (i32, i32)) -> LinePoints {
     let x_major = dx.abs() >= dy.abs();
     let (major, minor) = if x_major { (dx, dy) } else { (dy, dx) };
     let steps = major.abs();
+
     LinePoints {
         p: a,
         left: steps + 1,
@@ -187,8 +192,10 @@ impl Iterator for LinePoints {
         if self.left == 0 {
             return None;
         }
+
         self.left -= 1;
         let p = self.p;
+
         // inc <= den, so the minor offset grows by at most one a step.
         self.rem += self.inc;
         let minor = if self.rem >= self.den {
@@ -197,11 +204,13 @@ impl Iterator for LinePoints {
         } else {
             0
         };
+
         if self.x_major {
             self.p = (p.0 + self.major_step, p.1 + minor);
         } else {
             self.p = (p.0 + minor, p.1 + self.major_step);
         }
+
         Some(p)
     }
 }
@@ -213,36 +222,43 @@ impl Iterator for LinePoints {
 /// are 32-bit, and wrap, as FabGL's, so huge ellipses come out the same.
 fn ellipse_quadrant(rx: i32, ry: i32) -> Vec<(i32, i32, bool)> {
     let (a2, b2) = (rx.wrapping_mul(rx), ry.wrapping_mul(ry));
+
     // How far inside the ellipse a point must be to step in x alone, in
     // y alone, or (at the top) in x.
     let in_x = -(a2 / 4 + rx % 2 + b2);
     let in_y = -(b2 / 4 + ry % 2 + a2);
     let top = -(b2 / 4 + ry % 2);
+
     let (mut x, mut y) = (0, ry);
     // t tracks b2 * x^2 + a2 * y^2 - a2 * b2, with its steps.
     let mut t = a2.wrapping_neg().wrapping_mul(y);
     let mut dxt = 0i32;
     let mut dyt = (-2i32).wrapping_mul(a2).wrapping_mul(y);
     let mut points = Vec::new();
+
     while y >= 0 && x <= rx {
         let step_x = |x: &mut i32, t: &mut i32, dxt: &mut i32| {
             *x += 1;
             *dxt = dxt.wrapping_add(b2.wrapping_mul(2));
             *t = t.wrapping_add(*dxt);
         };
+
         if t.wrapping_add(b2.wrapping_mul(x)) <= in_x || t.wrapping_add(a2.wrapping_mul(y)) <= top {
             points.push((x, y, false));
             step_x(&mut x, &mut t, &mut dxt);
             continue;
         }
+
         points.push((x, y, true));
         if t.wrapping_sub(a2.wrapping_mul(y)) <= in_y {
             step_x(&mut x, &mut t, &mut dxt);
         }
+
         y -= 1;
         dyt = dyt.wrapping_add(a2.wrapping_mul(2));
         t = t.wrapping_add(dyt);
     }
+
     points
 }
 
@@ -268,14 +284,17 @@ fn sheared_row_ends(a: i32, b: i32, shear: i32, dy: i32) -> (i32, i32) {
         let s_floor = m4.isqrt();
         let s_ceil = s_floor + u64::from(s_floor * s_floor != m4);
         let (p, q) = (b - 2 * shear * dy, 2 * b);
+
         return (
             (p - s_ceil as i64).div_euclid(q) as i32,
             (p + s_floor as i64).div_euclid(q) as i32,
         );
     }
+
     let (dy, b) = (f64::from(dy), f64::from(b));
     let half = f64::from(a) * (1.0 - dy * dy / (b * b)).max(0.0).sqrt();
     let c = -f64::from(shear) * dy / b;
+
     (
         (c - half + 0.5).floor() as i32,
         (c + half + 0.5).floor() as i32,
@@ -298,11 +317,13 @@ impl RowCache {
         if x < s.x1 || x > s.x2 || y < s.y1 || y > s.y2 {
             return None;
         }
+
         if self.y != Some(y) {
             self.pixels.resize(s.width() as usize, 0);
             vdp.hal.video_read_span(0, y as u16, &mut self.pixels);
             self.y = Some(y);
         }
+
         Some(self.pixels[x as usize])
     }
 
@@ -322,6 +343,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             0x3f
         };
+
         Pen {
             pixel: self.palette.pixel(colour),
             paint: paint & 7,
@@ -338,12 +360,15 @@ impl<H: Hal> RustyVdp<H> {
         if y < c.y1 || y > c.y2 || pen.paint == PAINT_NOOP {
             return;
         }
+
         let (x0, x1) = (x0.min(x1).max(c.x1), x0.max(x1).min(c.x2));
         if x0 > x1 {
             return;
         }
+
         let (x, y, w) = (x0 as u16, y as u16, (x1 - x0 + 1) as u16);
         self.hide_sprites();
+
         match pen.paint {
             PAINT_SET => self.hal.video_fill_rect(x, y, w, 1, pen.pixel),
             PAINT_XOR => self.hal.video_xor_rect(x, y, w, 1, pen.pixel),
@@ -354,6 +379,7 @@ impl<H: Hal> RustyVdp<H> {
                 for p in &mut row {
                     *p = pen.apply(*p);
                 }
+
                 self.hal.video_write_span(x, y, &row);
             }
         }
@@ -379,8 +405,10 @@ impl<H: Hal> RustyVdp<H> {
                 }
                 self.paint_span(ry, x0, x1, pen);
             }
+
             run = Some((y, x, x, 0));
         }
+
         if let Some((y, x0, x1, _)) = run {
             self.paint_span(y, x0, x1, pen);
         }
@@ -389,27 +417,32 @@ impl<H: Hal> RustyVdp<H> {
     /// Paint rectangle `r` (in either corner order).
     pub(crate) fn paint_rect(&mut self, r: Rect, pen: Pen) {
         self.hide_sprites();
+
         let r = Rect::new(
             r.x1.min(r.x2),
             r.y1.min(r.y2),
             r.x1.max(r.x2),
             r.y1.max(r.y2),
         );
+
         let Some(r) = r.intersect(&pen.clip) else {
             return;
         };
+
         if pen.reads() {
             for y in r.y1..=r.y2 {
                 self.paint_span(y, r.x1, r.x2, pen);
             }
             return;
         }
+
         let (x, y, w, h) = (
             r.x1 as u16,
             r.y1 as u16,
             r.width() as u16,
             r.height() as u16,
         );
+
         match pen.paint {
             PAINT_SET => self.hal.video_fill_rect(x, y, w, h, pen.pixel),
             PAINT_XOR => self.hal.video_xor_rect(x, y, w, h, pen.pixel),
@@ -435,6 +468,7 @@ impl<H: Hal> RustyVdp<H> {
             self.draw_thick_line(a, b, thickness, pen);
             return;
         }
+
         if dotted {
             // Omitted points are skipped, and use no bits of the pattern.
             let mut line = self.graphics.line;
@@ -442,10 +476,12 @@ impl<H: Hal> RustyVdp<H> {
                 let skip = ((x, y) == a && omit_first) || ((x, y) == b && omit_last);
                 !skip && line.next_dot()
             });
+
             self.paint_points(dots, pen);
             self.graphics.line = line;
             return;
         }
+
         // As agon-vdp (FabGL), solid horizontal and vertical lines are
         // spans whose ends move one pixel inward for each point omitted,
         // first the start, then the end, toward the other (a zero-length
@@ -463,6 +499,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             (a, b)
         };
+
         self.paint_points(line_points(a, b), pen);
     }
 
@@ -474,9 +511,11 @@ impl<H: Hal> RustyVdp<H> {
         if points.len() < 3 {
             return;
         }
+
         let ys = points.iter().map(|p| p.1);
         let (top, bottom) = (ys.clone().min().unwrap_or(0), ys.max().unwrap_or(0));
         let (top, bottom) = (top.max(pen.clip.y1 - 1), bottom.min(pen.clip.y2));
+
         let mut crossings: Vec<i32> = Vec::new();
         for y in top + 1..=bottom {
             crossings.clear();
@@ -485,12 +524,14 @@ impl<H: Hal> RustyVdp<H> {
                 if y0 == y1 || y <= y0.min(y1) || y > y0.max(y1) {
                     continue;
                 }
+
                 // ceil(x0 + (x1 - x0) * (y - y0) / (y1 - y0)).
                 let (num, den) = (i64::from(x1 - x0) * i64::from(y - y0), i64::from(y1 - y0));
                 let (num, den) = if den < 0 { (-num, -den) } else { (num, den) };
                 crossings
                     .push(x0 + num.div_euclid(den) as i32 + i32::from(num.rem_euclid(den) != 0));
             }
+
             crossings.sort_unstable();
             for pair in crossings.chunks_exact(2) {
                 if pair[1] > pair[0] {
@@ -517,11 +558,13 @@ impl<H: Hal> RustyVdp<H> {
         if len == 0.0 {
             return;
         }
+
         let half = f64::from(thickness) / 2.0;
         let (ox, oy) = (
             (-dy / len * half).round() as i32,
             (dx / len * half).round() as i32,
         );
+
         self.fill_polygon(
             &[
                 (a.0 + ox, a.1 + oy),
@@ -543,6 +586,7 @@ impl<H: Hal> RustyVdp<H> {
     pub(crate) fn draw_circle(&mut self, cx: i32, cy: i32, w: i32, h: i32, fill: bool, pen: Pen) {
         let (rx, ry) = (w / 2, h / 2);
         let quadrant = ellipse_quadrant(rx, ry);
+
         if !fill {
             // A mirror image at a time, so that runs along rows go as spans.
             for (sx, sy) in [(-1, -1), (-1, 1), (1, -1), (1, 1)] {
@@ -551,6 +595,7 @@ impl<H: Hal> RustyVdp<H> {
             }
             return;
         }
+
         let spans: Vec<_> = quadrant
             .iter()
             .filter(|p| p.2)
@@ -560,7 +605,9 @@ impl<H: Hal> RustyVdp<H> {
             })
             .flatten()
             .collect();
+
         self.paint_rows(&spans, pen);
+
         if ry == 0 {
             self.paint_span(cy, cx - rx, cx + rx + 1, pen);
         }
@@ -589,35 +636,43 @@ impl<H: Hal> RustyVdp<H> {
             self.paint_span(cy, cx - a, cx + a, pen);
             return;
         }
+
         let ends: Vec<(i32, i32)> = (-b..=b)
             .map(|dy| sheared_row_ends(a, b, shear, dy))
             .collect();
         let row = |dy: i32| usize::try_from(dy + b).unwrap_or(0);
+
         let mut points: Vec<(i32, i32)> = Vec::new();
         for dy in -b..=b {
             let (l, r) = ends[row(dy)];
             points.extend([(l, dy), (r, dy)]);
         }
+
         for dy in -b..b {
             if dy == 0 && !fill {
                 continue;
             }
+
             let (here, next) = (ends[row(dy)], ends[row(dy + 1)]);
+
             // The row nearer the centre row, and the other.
             let (inner, outer, yi, yo) = if dy < 0 {
                 (next, here, dy + 1, dy)
             } else {
                 (here, next, dy, dy + 1)
             };
+
             for (ei, eo) in [(inner.0, outer.0), (inner.1, outer.1)] {
                 let gap = (eo - ei).abs();
                 let step = (eo - ei).signum();
+
                 for i in 1..gap {
                     let y = if i <= gap / 2 { yi } else { yo };
                     points.push((ei + step * i, y));
                 }
             }
         }
+
         if fill {
             let mut rows: Vec<(i32, i32, i32)> =
                 (-b..=b).map(|dy| (dy, i32::MAX, i32::MIN)).collect();
@@ -625,13 +680,16 @@ impl<H: Hal> RustyVdp<H> {
                 let r = &mut rows[row(dy)];
                 (r.1, r.2) = (r.1.min(x), r.2.max(x));
             }
+
             for r in &mut rows {
                 *r = (cy + r.0, cx + r.1, cx + r.2);
             }
+
             self.paint_rows(&rows, pen);
         } else {
             points.sort_unstable_by_key(|&(x, y)| (y, x));
             points.dedup();
+
             self.paint_points(points.into_iter().map(|(x, dy)| (cx + x, cy + dy)), pen);
         }
     }
@@ -663,14 +721,17 @@ impl<H: Hal> RustyVdp<H> {
         if y < clip.y1 || y > clip.y2 {
             return (x, y);
         }
+
         self.hide_sprites();
         let mut rows = RowCache::default();
+
         let start = x.clamp(clip.x1, clip.x2);
         let mut x2 = start;
         while x2 <= clip.x2 && self.fills(&mut rows, x2, y, pixel, until) {
             x2 += 1;
         }
         x2 -= 1;
+
         let mut x1 = start;
         if left {
             x1 -= 1;
@@ -679,6 +740,7 @@ impl<H: Hal> RustyVdp<H> {
             }
             x1 += 1;
         }
+
         if x1 < x2 {
             self.paint_span(y, x1, x2, pen);
             (x2, y)
@@ -695,11 +757,13 @@ impl<H: Hal> RustyVdp<H> {
         if x < clip.x1 || x > clip.x2 || y < clip.y1 || y > clip.y2 || pen.paint == PAINT_NOOP {
             return;
         }
+
         self.hide_sprites();
         let mut rows = RowCache::default();
         if !self.fills(&mut rows, x, y, pixel, until) {
             return;
         }
+
         let (mut left, mut right) = (x, x);
         while left > clip.x1 && self.fills(&mut rows, left - 1, y, pixel, until) {
             left -= 1;
@@ -707,8 +771,10 @@ impl<H: Hal> RustyVdp<H> {
         while right < clip.x2 && self.fills(&mut rows, right + 1, y, pixel, until) {
             right += 1;
         }
+
         self.paint_span(y, left, right, pen);
         rows.forget(y);
+
         // Rows to scan: x range, row, the direction it was reached in,
         // and whether to keep within the range on the left or right.
         struct Span {
@@ -719,6 +785,7 @@ impl<H: Hal> RustyVdp<H> {
             bound_left: bool,
             bound_right: bool,
         }
+
         let span = |x1, x2, y, dy| Span {
             x1,
             x2,
@@ -727,21 +794,27 @@ impl<H: Hal> RustyVdp<H> {
             bound_left: false,
             bound_right: false,
         };
+
         let mut stack = vec![span(left, right, y + 1, 1), span(left, right, y - 1, -1)];
+
         // A cap, for plotting modes that leave pixels fillable.
         let max = (clip.width() as i64) * (clip.height() as i64) + 1;
         let mut iterations = 0i64;
+
         while let Some(s) = stack.pop() {
             iterations += 1;
             if iterations > max {
                 break;
             }
+
             let y = s.y;
             if y < clip.y1 || y > clip.y2 {
                 continue;
             }
+
             let ext_left = if s.bound_left { s.x1 } else { clip.x1 };
             let ext_right = if s.bound_right { s.x2 } else { clip.x2 };
+
             let mut span_left = s.x1;
             if (clip.x1..=clip.x2).contains(&s.x1) && self.fills(&mut rows, s.x1, y, pixel, until) {
                 while span_left > ext_left && self.fills(&mut rows, span_left - 1, y, pixel, until)
@@ -749,17 +822,20 @@ impl<H: Hal> RustyVdp<H> {
                     span_left -= 1;
                 }
             }
+
             let mut cursor = s.x1;
             let mut first = true;
             while cursor <= s.x2 {
                 while cursor <= ext_right && self.fills(&mut rows, cursor, y, pixel, until) {
                     cursor += 1;
                 }
+
                 if cursor > span_left {
                     let span_right = cursor - 1;
                     self.paint_span(y, span_left, span_right, pen);
                     rows.forget(y);
                     stack.push(span(span_left, span_right, y + s.dy, s.dy));
+
                     if span_right > s.x2 {
                         // Overhanging right: back the way it came.
                         stack.push(Span {
@@ -767,6 +843,7 @@ impl<H: Hal> RustyVdp<H> {
                             ..span(s.x2 + 1, span_right, y - s.dy, -s.dy)
                         });
                     }
+
                     if first && span_left < s.x1 {
                         stack.push(Span {
                             bound_right: true,
@@ -774,10 +851,12 @@ impl<H: Hal> RustyVdp<H> {
                         });
                     }
                 }
+
                 cursor += 1;
                 while cursor <= s.x2 && !self.fills(&mut rows, cursor, y, pixel, until) {
                     cursor += 1;
                 }
+
                 span_left = cursor;
                 first = false;
             }
@@ -803,6 +882,7 @@ impl<H: Hal> RustyVdp<H> {
         let source = Rect::new(sx, sy, sx + w, sy + h);
         let screen = self.screen_rect();
         self.hide_sprites();
+
         if let Some(src) = source.intersect(&screen) {
             // The part of the source on screen lands at (dx, dy); of that,
             // what is in the clip and on screen is copied (the HAL copies
@@ -819,9 +899,11 @@ impl<H: Hal> RustyVdp<H> {
                 );
             }
         }
+
         if mode != 1 && mode != 5 {
             return;
         }
+
         let clear = |vdp: &Self, clip: Rect| vdp.pen(bg, PAINT_SET, clip);
         let dest = Rect::new(dx, dy, dx + w, dy + h);
         let Some(i) = source.intersect(&dest) else {
@@ -829,6 +911,7 @@ impl<H: Hal> RustyVdp<H> {
             self.paint_rect(source, pen);
             return;
         };
+
         let (s, mut parts) = (source, Vec::with_capacity(4));
         if i.x1 > s.x1 {
             parts.push(Rect::new(s.x1, s.y1, i.x1 - 1, s.y2));
@@ -842,9 +925,11 @@ impl<H: Hal> RustyVdp<H> {
         if i.y2 < s.y2 {
             parts.push(Rect::new(s.x1, i.y2 + 1, s.x2, s.y2));
         }
+
         for part in parts {
             let pen = clear(self, part);
             self.paint_rect(source, pen);
+
             // agon-vdp leaves the clipping rectangle at the last part.
             self.text.clip = part;
         }
@@ -856,6 +941,7 @@ impl<H: Hal> RustyVdp<H> {
         if x < s.x1 || x > s.x2 || y < s.y1 || y > s.y2 {
             return None;
         }
+
         let mut p = [0];
         self.hal.video_read_span(x as u16, y as u16, &mut p);
         Some(p[0])
@@ -870,6 +956,7 @@ mod tests {
     fn line_points_reference(a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let steps = dx.abs().max(dy.abs());
+
         let minor = |i: i32, d: i32| {
             if steps == 0 {
                 return 0;
@@ -877,6 +964,7 @@ mod tests {
             let n = 2 * i64::from(i) * i64::from(d.abs()) + i64::from(steps) - 1;
             (n / (2 * i64::from(steps))) as i32 * d.signum()
         };
+
         (0..=steps)
             .map(|i| {
                 if dx.abs() >= dy.abs() {
@@ -896,8 +984,10 @@ mod tests {
                 lines.push(((7, -3), (7 + dx, -3 + dy)));
             }
         }
+
         lines.push(((-30000, 20000), (30000, -20000)));
         lines.push(((0, 0), (1, 32000)));
+
         for (a, b) in lines {
             assert_eq!(
                 line_points(a, b).collect::<Vec<_>>(),
@@ -918,6 +1008,7 @@ mod tests {
                 (c + half + 0.5).floor() as i32,
             )
         };
+
         let mut cases = 0;
         for a in (0..=70).chain([255, 640, 1279, 8191]) {
             for b in (1..=70).chain([255, 480, 1023, 8192]) {
@@ -933,6 +1024,7 @@ mod tests {
                 }
             }
         }
+
         assert!(cases > 1_000_000);
     }
 
@@ -944,12 +1036,14 @@ mod tests {
                 .map(|p| (p.0, p.1))
                 .collect()
         };
+
         // As agon-vdp: radius 4 has a corner where the regions meet, 5
         // steps diagonally.
         assert_eq!(
             points(4, 4),
             [(0, 4), (1, 4), (2, 3), (3, 3), (3, 2), (4, 1), (4, 0)]
         );
+
         assert_eq!(
             points(5, 5),
             [
@@ -963,6 +1057,7 @@ mod tests {
                 (5, 0)
             ]
         );
+
         // An odd width: (3, 1) is on it (checked in the emulator).
         assert!(points(3, 2).contains(&(3, 1)));
         assert_eq!(points(0, 0), [(0, 0)]);
@@ -977,6 +1072,7 @@ mod tests {
             mask: 0x0f,
             clip: Rect::new(0, 0, 0, 0),
         };
+
         let old = 0b1010;
         assert_eq!(pen(PAINT_SET).apply(old), 0b0110);
         assert_eq!(pen(PAINT_OR).apply(old), 0b1110);

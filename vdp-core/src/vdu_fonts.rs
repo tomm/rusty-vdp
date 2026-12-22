@@ -42,6 +42,7 @@ impl<H: Hal> RustyVdp<H> {
         let Some(command) = self.read_byte_t() else {
             return;
         };
+
         match command {
             FONT_SELECT => {
                 if let Some(id) = self.read_word_t()
@@ -84,6 +85,7 @@ impl<H: Hal> RustyVdp<H> {
                     } else {
                         self.fonts.remove(&id);
                     }
+
                     self.send_mode_information();
                 }
             }
@@ -117,6 +119,7 @@ impl<H: Hal> RustyVdp<H> {
             );
             return;
         }
+
         let new = if id == ALL_BUFFERS {
             None
         } else {
@@ -128,6 +131,7 @@ impl<H: Hal> RustyVdp<H> {
                 }
             }
         };
+
         let metrics = |f: Option<&Font>| match f {
             Some(f) => (i32::from(f.width), i32::from(f.height), i32::from(f.ascent)),
             None => (
@@ -136,6 +140,7 @@ impl<H: Hal> RustyVdp<H> {
                 i32::from(FONT_ASCENT),
             ),
         };
+
         if new
             .as_ref()
             .is_some_and(|f| f.flags & FONT_FLAG_VARWIDTH != 0)
@@ -146,12 +151,14 @@ impl<H: Hal> RustyVdp<H> {
             );
             return;
         }
+
         let (nw, nh, na) = metrics(new.as_ref());
         self.with_active_cursor(|v| {
             if flags & FONT_SELECTFLAG_ADJUSTBASE != 0 {
                 let (ow, oh, oa) = metrics(v.text.font());
                 let b = v.text.behaviour;
                 let (mut x, mut y) = (0, 0);
+
                 if b.flip_xy() {
                     if b.invert_horizontal() {
                         y = oh - nh;
@@ -165,9 +172,11 @@ impl<H: Hal> RustyVdp<H> {
                         x = ow - nw;
                     }
                 }
+
                 // agon-vdp keeps the adjustment in signed bytes.
                 v.cursor_relative_move(x as i8, y as i8);
             }
+
             v.text.set_font(new);
         });
     }
@@ -186,6 +195,7 @@ impl<H: Hal> RustyVdp<H> {
             debug_log!(self, "createFontFromBuffer: buffer {} not found\n\r", id);
             return None;
         };
+
         let [block] = blocks else {
             debug_log!(
                 self,
@@ -195,6 +205,7 @@ impl<H: Hal> RustyVdp<H> {
             return None;
         };
         let block = block.clone();
+
         if flags & FONT_FLAG_VARWIDTH != 0 {
             debug_log!(
                 self,
@@ -202,6 +213,7 @@ impl<H: Hal> RustyVdp<H> {
             );
             return None;
         }
+
         let size = usize::from(width).div_ceil(8) * usize::from(height) * 256;
         if block.len() != size {
             debug_log!(
@@ -211,6 +223,7 @@ impl<H: Hal> RustyVdp<H> {
             );
             return None;
         }
+
         self.font_serial += 1;
         let font = Font::new(self.font_serial, block, width, height, ascent, flags);
         self.fonts.insert(id, font);
@@ -224,6 +237,7 @@ impl<H: Hal> RustyVdp<H> {
             debug_log!(self, "setFontInfo: font {} not found\n\r", id);
             return;
         }
+
         let chptr = if field == FONT_INFO_CHARPTRS_BUFFER {
             match self.buffers.get(value) {
                 Some([block]) => Some(block.clone()),
@@ -247,6 +261,7 @@ impl<H: Hal> RustyVdp<H> {
         } else {
             None
         };
+
         let byte = value as u8;
         let update = |f: &mut Font| match field {
             FONT_INFO_WIDTH => f.width = byte,
@@ -262,8 +277,10 @@ impl<H: Hal> RustyVdp<H> {
             FONT_INFO_CODEPAGE => f.codepage = value,
             _ => {}
         };
+
         let font = self.fonts.get_mut(&id).expect("checked above");
         update(font);
+
         let serial = font.serial;
         self.for_each_font_in_use(serial, update);
     }
@@ -272,6 +289,7 @@ impl<H: Hal> RustyVdp<H> {
     fn for_each_font_in_use(&mut self, serial: u32, f: impl Fn(&mut Font)) {
         let texts =
             std::iter::once(&mut self.text).chain(self.contexts.saved_mut().map(|c| &mut c.text));
+
         for t in texts {
             for font in [&mut t.text_font, &mut t.graphics_font]
                 .into_iter()
@@ -292,10 +310,12 @@ impl<H: Hal> RustyVdp<H> {
             debug_log!(self, "fontCopySystem: failed to create buffer {}\n\r", id);
             return;
         }
+
         let data = system_font_bytes(&self.font);
         let block = BlockData::writable(data.len());
         block.write_at(0, &data);
         self.buffers.push(id, block);
+
         let (w, h) = (FONT_WIDTH as u8, FONT_HEIGHT as u8);
         match self.create_font_from_buffer(id, w, h, FONT_ASCENT, 0) {
             Some(font) => font.point_size = FONT_POINT_SIZE,
@@ -304,6 +324,7 @@ impl<H: Hal> RustyVdp<H> {
                 return;
             }
         }
+
         self.send_mode_information();
     }
 
@@ -312,6 +333,7 @@ impl<H: Hal> RustyVdp<H> {
             debug_log!(self, "fontDebugInfo: font {} not found\n\r", id);
             return;
         };
+
         debug_log!(
             self,
             "Font {}: {}x{}, ascent {}, flags {}, point size {}, inleading {}, exleading {}, weight {}, charset {}, codepage {}\n\r",

@@ -42,11 +42,13 @@ impl<H: Hal> RustyVdp<H> {
     pub(crate) fn discard_bytes(&mut self, len: u32) {
         let mut remaining = len as usize;
         let mut buf = [0u8; 64];
+
         while remaining > 0 {
             let n = remaining.min(buf.len());
             if self.read_bytes_t(&mut buf[..n]) != 0 {
                 return;
             }
+
             remaining -= n;
         }
     }
@@ -73,26 +75,32 @@ impl<H: Hal> RustyVdp<H> {
             self.print_vdu("Read size failed!\n\r");
             return;
         }
+
         let update_size = u32::from_le_bytes([size[0], size[1], size[2], 0]);
+
         if !self.updater_unlocked {
             self.print_vdu("Updater is locked, bytes will be discarded!\n\r");
             self.discard_bytes(update_size + 1);
             return;
         }
+
         self.print_vdu(&format!("Received update size: {update_size} bytes\n\r"));
         self.print_vdu("Receiving VDP firmware update");
         let start = Instant::now();
+
         // As agon-vdp, which finds hardware sprites can crash it meanwhile:
         // no mouse cursor, text cursor or sprites.
         self.hide_mouse_cursor();
         self.hide_cursor();
         self.activate_sprites(0);
+
         if let Err(err) = self.hal.firmware_begin() {
             self.print_vdu(&format!("esp_ota_begin failed, error={err}\n\r"));
             self.discard_bytes(update_size + 1);
             self.firmware_failed();
             return;
         }
+
         let mut remaining = update_size;
         let mut code = 0u8;
         let mut buffer = vec![0u8; BLOCK_SIZE];
@@ -103,9 +111,11 @@ impl<H: Hal> RustyVdp<H> {
                 self.firmware_failed();
                 return;
             }
+
             code = block.iter().fold(code, |a, &b| a.wrapping_add(b));
             self.print_vdu(".");
             remaining -= block.len() as u32;
+
             if let Err(err) = self.hal.firmware_write(block) {
                 // As agon-vdp: `'r`, not `\r`.
                 self.print_vdu(&format!("\n\resp_ota_write failed, error={err}\n'r"));
@@ -114,23 +124,28 @@ impl<H: Hal> RustyVdp<H> {
                 return;
             }
         }
+
         self.print_vdu("\n\r");
         let ms = start.elapsed().as_millis() as u32;
         self.print_vdu(&format!("Upload done in {ms} ms\n\r"));
+
         // agon-vdp divides by 0 (and crashes) in under a millisecond.
         let kbits = (update_size / ms.max(1)).wrapping_mul(8);
         self.print_vdu(&format!("Bandwidth: {kbits} kbit/s\n\r"));
+
         let Some(complement) = self.read_byte_t() else {
             self.print_vdu("Checksum not received!\n\r");
             self.firmware_failed();
             return;
         };
+
         self.print_vdu(&format!("checksum_complement: 0x{complement:02x}\n\r"));
         if code.wrapping_add(complement) != 0 {
             self.print_vdu("checksum error!\n\r");
             self.firmware_failed();
             return;
         }
+
         self.print_vdu("checksum ok!\n\r");
         if let Err(err) = self.hal.firmware_activate() {
             self.print_vdu(&format!(
@@ -139,11 +154,13 @@ impl<H: Hal> RustyVdp<H> {
             self.firmware_failed();
             return;
         }
+
         self.print_vdu("Rebooting in ");
         for i in (1..=3).rev() {
             self.print_vdu(&format!("{i}..."));
             std::thread::sleep(COUNTDOWN_STEP);
         }
+
         self.print_vdu("0!\n\r");
         self.hal.restart();
     }
@@ -153,11 +170,13 @@ impl<H: Hal> RustyVdp<H> {
             self.print_vdu("Updater is locked!\n\r");
             return;
         }
+
         if let Err(err) = self.hal.firmware_switch() {
             self.print_vdu(&format!(
                 "esp_ota_set_boot_partition failed! err=0x{err:x}\n\r"
             ));
         }
+
         self.print_vdu("restart!\n\r");
         self.hal.restart();
     }
@@ -204,6 +223,7 @@ mod tests {
         while !vdp.hal().vdp_rx.is_empty() {
             vdp.process_next();
         }
+
         text(vdp).join("\n").trim_end().to_string()
     }
 
@@ -218,11 +238,14 @@ mod tests {
         let data = firmware();
         let mut input = update(&data, complement(&data));
         input.extend(b"\x17\x00\xa1\x02Z");
+
         let (mut vdp, screen) = run(&input, true);
+
         assert_eq!(
             screen,
             "Updater is locked, bytes will be discarded!\nUpdater is locked!\nZ"
         );
+
         assert!(vdp.hal().ota_written.is_empty());
         assert_eq!(vdp.hal().restarts, 0);
     }
@@ -231,6 +254,7 @@ mod tests {
     fn unlock_needs_the_code() {
         let (_, screen) = run(b"\x17\x00\xa1\x00unlocx\x17\x00\xa1\x02", true);
         assert_eq!(screen, "Updater is locked!");
+
         let (mut vdp, screen) = run(&[UNLOCK, b"\x17\x00\xa1\x02"].concat(), true);
         assert_eq!(screen, "Updater unlocked!\nrestart!");
         assert_eq!((vdp.hal().ota_switches, vdp.hal().restarts), (1, 1));
@@ -242,6 +266,7 @@ mod tests {
         let input = [UNLOCK, &update(&data, complement(&data))].concat();
         let (mut vdp, screen) = run(&input, true);
         let lines: Vec<&str> = screen.lines().collect();
+
         assert_eq!(
             lines[..3],
             [
@@ -250,8 +275,10 @@ mod tests {
                 "Receiving VDP firmware update..."
             ]
         );
+
         assert!(lines[3].starts_with("Upload done in "), "{screen}");
         assert!(lines[4].starts_with("Bandwidth: "), "{screen}");
+
         assert_eq!(
             lines[5..],
             [
@@ -260,6 +287,7 @@ mod tests {
                 "Rebooting in 3...2...1...0!"
             ]
         );
+
         let hal = vdp.hal();
         assert_eq!(hal.ota_written, data);
         assert!(hal.ota_activated);
@@ -271,6 +299,7 @@ mod tests {
         let data = firmware();
         let input = [UNLOCK, &update(&data, complement(&data) ^ 1)].concat();
         let (mut vdp, screen) = run(&input, true);
+
         assert!(screen.ends_with("\nchecksum error!"), "{screen}");
         assert!(!vdp.hal().ota_activated);
         assert_eq!(vdp.hal().restarts, 0);
@@ -281,6 +310,7 @@ mod tests {
         let data = firmware();
         let mut input = [UNLOCK, &update(&data, 0)].concat();
         input.push(b'Z');
+
         let (_, screen) = run(&input, false);
         assert_eq!(
             screen,
@@ -294,9 +324,11 @@ mod tests {
         let data = firmware();
         let mut input = [UNLOCK, &update(&data, 0)].concat();
         input.push(b'Z');
+
         let mut vdp = vdp(true);
         vdp.hal().ota_write_error = Some(-1);
         let screen = feed(&mut vdp, &input);
+
         assert!(
             // A line feed without a carriage return, then `'r`.
             screen.ends_with(&format!(
@@ -313,6 +345,7 @@ mod tests {
         let mut input = [UNLOCK, &update(&data, 0)].concat();
         input.truncate(input.len() - 1000);
         let (mut vdp, screen) = run(&input, true);
+
         assert!(
             screen.ends_with("update.\nRead buffer failed at byte 1476!"),
             "{screen}"

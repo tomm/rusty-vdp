@@ -48,14 +48,17 @@ impl Frame {
                                 }
                             }
                         }
+
                         if cell == [0xff; 8] {
                             return '#';
                         }
+
                         (0x20u8..0x7f)
                             .find(|&c| AGON_FONT[usize::from(c)] == cell)
                             .map_or('?', char::from)
                     })
                     .collect();
+
                 line.trim_end().to_string()
             })
             .collect()
@@ -140,12 +143,14 @@ impl Video {
             screen: Mutex::new(None),
             vblank: Condvar::new(),
         });
+
         let (tx, rx) = bounded(FRAME_QUEUE);
         let weak = Arc::downgrade(&shared);
         thread::Builder::new()
             .name("host-hal scanout".into())
             .spawn(move || scanout(weak, tx))
             .expect("cannot start scanout thread");
+
         (Video { shared }, rx)
     }
 
@@ -160,6 +165,7 @@ impl Video {
         let (width, height) = (modeline.h_visible, modeline.v_visible);
         let size = usize::from(width) * usize::from(height);
         let colours = mode.info.colours;
+
         *self.lock() = Some(Screen {
             width,
             height,
@@ -182,6 +188,7 @@ impl Video {
             for (d, &c) in s.palette.iter_mut().zip(palette) {
                 *d = c;
             }
+
             s.bands.clear();
         }
     }
@@ -210,8 +217,10 @@ impl Video {
     pub(crate) fn swap_buffers(&self) {
         let mut guard = self.lock();
         let Some(s) = guard.as_mut() else { return };
+
         s.drawing = s.shown();
         let scans = s.scans;
+
         let _ = self
             .shared
             .vblank
@@ -274,14 +283,17 @@ impl Video {
         else {
             return;
         };
+
         let stride = usize::from(s.width);
         let w = usize::from(w);
+
         // Copy rows in the order that never overwrites unread source rows.
         let rows: Box<dyn Iterator<Item = u16>> = if dy > sy {
             Box::new((0..h).rev())
         } else {
             Box::new(0..h)
         };
+
         for r in rows {
             let src = usize::from(sy + r) * stride + usize::from(sx);
             let dst = usize::from(dy + r) * stride + usize::from(dx);
@@ -298,6 +310,7 @@ fn scanout(shared: Weak<Shared>, tx: Sender<Frame>) {
         let Some(shared) = shared.upgrade() else {
             return;
         };
+
         // Only copy under the lock: converting takes longer, more than a
         // frame period in an unoptimised build, and holding the lock that
         // long starves the VDP of its framebuffer.
@@ -310,8 +323,10 @@ fn scanout(shared: Weak<Shared>, tx: Sender<Frame>) {
                 s.scans += 1;
                 s.snapshot()
             });
+
         shared.vblank.notify_all();
         drop(shared);
+
         let period = shown.as_ref().map_or(IDLE_POLL, |s| {
             Duration::from_secs_f64(s.frame_period_us / 1e6)
         });
@@ -344,14 +359,17 @@ fn to_frame(screen: &Screen) -> Frame {
             palette,
         })
         .collect();
+
     let mut rgb888 = Vec::with_capacity(pixels.len() * 3);
     let mut row = vec![Rgb222::BLACK; usize::from(screen.width)];
+
     for (y, line) in (0..screen.height).zip(pixels.chunks(usize::from(screen.width))) {
         let palette = if bands.is_empty() {
             &screen.palette[..]
         } else {
             bands[band_for_row(&bands, y)].palette
         };
+
         for (c, &p) in row.iter_mut().zip(line) {
             *c = if palette.is_empty() {
                 Rgb222::new(p)
@@ -362,13 +380,16 @@ fn to_frame(screen: &Screen) -> Frame {
                     .unwrap_or(Rgb222::BLACK)
             };
         }
+
         for sprite in &screen.hw_sprites {
             draw_hw_sprite_row(sprite, y, &mut row);
         }
+
         for c in &row {
             rgb888.extend_from_slice(&c.to_rgb888());
         }
     }
+
     Frame {
         width: screen.width,
         height: screen.height,
@@ -383,6 +404,7 @@ fn draw_hw_sprite_row(sprite: &HwSprite, y: u16, row: &mut [Rgb222]) {
     let Some((x, first, n)) = sprite.span(y, width) else {
         return;
     };
+
     for (i, c) in row[x..x + n].iter_mut().enumerate() {
         if let Some(p) = sprite.pixel(first + i) {
             *c = if sprite.xor {

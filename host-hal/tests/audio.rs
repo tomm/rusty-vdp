@@ -16,6 +16,7 @@ fn start_vdp() -> HostHALConnector {
     let (hal, mos) = HostHAL::with_connector();
     let vdp = RustyVdp::with_hal(hal);
     thread::spawn(move || host_hal::run(vdp, None));
+
     send(&mos, &[23, 0, 0x80, 1]);
     receive(&mos.vdp_serial_rx, 3 + 10); // GP and mode packets
     mos
@@ -65,6 +66,7 @@ fn bell_from_mos_plays_when_read() {
     // The status reply shows the bell has been processed: due to start at
     // the next ms of audio read.
     assert_eq!(status(&mos, 0), STATUS_PLAYING);
+
     let bell = read_ms(&mos.audio, 125);
     // 750 Hz for 124 ms (it starts 1 ms in): 93 cycles, two edges each.
     assert!(
@@ -72,6 +74,7 @@ fn bell_from_mos_plays_when_read() {
         "{} edges",
         edges(&bell)
     );
+
     assert_eq!(status(&mos, 0), STATUS_ACTIVE | STATUS_PLAYING);
     read_ms(&mos.audio, 2);
     assert_eq!(status(&mos, 0), 0);
@@ -81,11 +84,13 @@ fn bell_from_mos_plays_when_read() {
 #[test]
 fn time_stands_still_when_nothing_reads() {
     let mos = start_vdp();
+
     // Channel 1: volume 64, 440 Hz, 10 ms.
     send(&mos, &[23, 0, 0x85, 1, 0, 64, 0xB8, 1, 10, 0]);
     assert_eq!(receive(&mos.vdp_serial_rx, 4), [0x85, 2, 1, 1]);
     thread::sleep(Duration::from_millis(100));
     assert_eq!(status(&mos, 1), STATUS_PLAYING);
+
     // Reading in small pieces is the same as reading at once.
     for _ in 0..12 {
         mos.audio.read(16);
@@ -99,13 +104,16 @@ fn sample_rate_set_by_mos() {
     send(&mos, &[23, 0, 0x85, 255, 13, 0x40, 0x1F]); // 8000 Hz
     assert_eq!(receive(&mos.vdp_serial_rx, 4), [0x85, 2, 255, 1]);
     assert_eq!(mos.audio.sample_rate(), 8000);
+
     // A 100 ms note lasts 800 samples (plus the 1 ms before it starts).
     send(&mos, &[23, 0, 0x85, 0, 0, 127, 0xF4, 1, 100, 0]);
     assert_eq!(receive(&mos.vdp_serial_rx, 4), [0x85, 2, 0, 1]);
     mos.audio.read(800);
     assert_eq!(status(&mos, 0), STATUS_ACTIVE | STATUS_PLAYING);
+
     mos.audio.read(8);
     assert_eq!(status(&mos, 0), 0);
+
     // 65535: back to the default.
     send(&mos, &[23, 0, 0x85, 255, 13, 0xFF, 0xFF]);
     receive(&mos.vdp_serial_rx, 4);

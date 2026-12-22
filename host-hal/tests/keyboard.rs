@@ -19,6 +19,7 @@ fn start_vdp() -> HostHALConnector {
     for b in [23, 0, 0x80, 1] {
         mos.vdp_serial_tx.send(b).unwrap();
     }
+
     receive(&mos.vdp_serial_rx, 3 + 10); // GP and mode packets
     mos
 }
@@ -32,6 +33,7 @@ fn receive(rx: &Receiver<u8>, n: usize) -> Vec<u8> {
 #[test]
 fn typed_keys_reach_mos() {
     let mos = start_vdp();
+
     // "Hi" with left shift for the H, then return.
     for ev in [
         KeyEvent::down(0x12),
@@ -45,6 +47,7 @@ fn typed_keys_reach_mos() {
     ] {
         mos.key_tx.send(ev).unwrap();
     }
+
     let packets = receive(&mos.vdp_serial_rx, 8 * 6);
     let downs: Vec<(u8, u16)> = packets
         .chunks(6)
@@ -52,6 +55,7 @@ fn typed_keys_reach_mos() {
         .filter(|p| p[5] == 1)
         .map(|p| (p[2], u16::from(p[4])))
         .collect();
+
     assert_eq!(
         downs,
         [
@@ -66,6 +70,7 @@ fn typed_keys_reach_mos() {
 #[test]
 fn keys_and_vdu_output_interleave() {
     let mos = start_vdp();
+
     // A key arrives while MOS is mid-way through a command.
     mos.vdp_serial_tx.send(31).unwrap(); // TAB(...
     mos.vdp_serial_tx.send(2).unwrap();
@@ -75,6 +80,7 @@ fn keys_and_vdu_output_interleave() {
         receive(&mos.vdp_serial_rx, 6),
         [0x81, 4, b'a', 0, vk::lower(b'a') as u8, 1]
     );
+
     // And the VDP still answers MOS: cursor position request.
     for b in [23, 0, 0x82] {
         mos.vdp_serial_tx.send(b).unwrap();
@@ -85,11 +91,13 @@ fn keys_and_vdu_output_interleave() {
 #[test]
 fn vdp_sets_keyboard_leds_and_repeat() {
     let mos = start_vdp();
+
     // At boot: agon-vdp's defaults.
     assert_eq!(
         mos.keyboard_rx.recv_timeout(TIMEOUT),
         Ok(KeyboardState::default())
     );
+
     // Caps lock toggles on release.
     mos.key_tx.send(KeyEvent::down(0x58)).unwrap();
     mos.key_tx.send(KeyEvent::up(0x58)).unwrap();
@@ -101,12 +109,14 @@ fn vdp_sets_keyboard_leds_and_repeat() {
             ..Leds::default()
         }
     );
+
     // MOS sets the repeat: VDU 23, 0, &88, 250; 50; 255 (LEDs unchanged).
     for b in [23, 0, 0x88, 250, 0, 50, 0, 255] {
         mos.vdp_serial_tx.send(b).unwrap();
     }
     let s = mos.keyboard_rx.recv_timeout(TIMEOUT).unwrap();
     assert_eq!((s.delay_ms, s.rate_ms, s.leds.caps), (250, 50, true));
+
     // The VDP's reply follows the two caps lock key packets.
     let replies = receive(&mos.vdp_serial_rx, 2 * 6 + 7);
     assert_eq!(replies[12..], [0x88, 5, 250, 0, 50, 0, 0b010]);

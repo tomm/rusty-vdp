@@ -31,6 +31,7 @@ fn iram() -> MemoryStats {
             heap_caps_get_free_size(word).saturating_sub(heap_caps_get_free_size(byte)),
         )
     };
+
     MemoryStats {
         name: "IRAM".into(),
         total: Some(total),
@@ -55,6 +56,7 @@ impl DebugCounters {
     pub fn status(&mut self) -> DebugStatus {
         // SAFETY: reads esp_timer's clock.
         let uptime = Duration::from_micros(unsafe { esp_timer_get_time() }.max(0) as u64);
+
         let heap = |name: &str, region: MemRegion| {
             let total = region.total_bytes();
             MemoryStats {
@@ -66,6 +68,7 @@ impl DebugCounters {
                 largest_free: Some(region.largest_free_block()),
             }
         };
+
         let memory = vec![
             heap("DRAM", MemRegion::Internal),
             iram(),
@@ -81,6 +84,7 @@ impl DebugCounters {
         // fills at most.
         let n = unsafe { uxTaskGetSystemState(raw.as_mut_ptr(), capacity as u32, &mut total) };
         raw.truncate(n as usize);
+
         let total = u64::from(total);
         let cpu_period = Duration::from_micros(total.wrapping_sub(self.total));
 
@@ -91,6 +95,7 @@ impl DebugCounters {
                 let run_time = u64::from(t.ulRunTimeCounter);
                 counters.insert(t.xTaskNumber, run_time);
                 let before = self.tasks.get(&t.xTaskNumber).copied().unwrap_or(0);
+
                 // SAFETY: the name is a NUL-terminated string in the task's
                 // control block. That is freed if the task was deleted since
                 // the snapshot, a moment ago: the VDP's own tasks run for
@@ -99,8 +104,10 @@ impl DebugCounters {
                 let name = unsafe { CStr::from_ptr(t.pcTaskName) }
                     .to_string_lossy()
                     .into_owned();
+
                 // SAFETY: the handle is of a task in the snapshot.
                 let core = unsafe { xTaskGetCoreID(t.xHandle) };
+
                 TaskStats {
                     name,
                     core: u8::try_from(core).ok().filter(|&c| c < 2),
@@ -118,10 +125,12 @@ impl DebugCounters {
                 }
             })
             .collect();
+
         *self = Self {
             total,
             tasks: counters,
         };
+
         DebugStatus {
             uptime,
             memory,

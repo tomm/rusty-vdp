@@ -123,6 +123,7 @@ impl Gen {
     fn rand_colour(&mut self) {
         self.colour = self.rand_col();
         let (c, g) = (self.colour, self.gmode);
+
         self.out.extend([17, c, 18, g, c]);
     }
 
@@ -143,6 +144,7 @@ impl Gen {
         } else {
             (0, self.mask)
         };
+
         self.out.extend([18, 0, fg, 18, 0, bg | 128]);
     }
 
@@ -187,6 +189,7 @@ impl Gen {
                         break r;
                     }
                 };
+
                 self.out.extend([31, x, y]);
                 self.out.extend(&STR_CHARS[..16]);
             }
@@ -215,6 +218,7 @@ impl Gen {
                 let code = if test == 14 { 0x91 } else { 0x99 };
                 let (x, y) = self.rand_xy();
                 self.plot(4, x, y);
+
                 let r = self.rand_r();
                 self.plot(code, r, 0);
             }
@@ -258,6 +262,7 @@ impl Gen {
                     self.phase ^= 1;
                     self.row = 0;
                 }
+
                 self.fill_colours();
                 let x = self.rand_x();
                 let row = u16::from(self.row);
@@ -271,6 +276,7 @@ impl Gen {
             27 => {
                 let n = self.rand16() as u8 & 7;
                 self.out.extend([23, 27, 4, n, 23, 27, 13]);
+
                 let (x, y) = self.rand_xy();
                 self.out.extend(x.to_le_bytes());
                 self.out.extend(y.to_le_bytes());
@@ -280,17 +286,21 @@ impl Gen {
                 self.out.extend([23, 0, 0xC2, 0x1A, 0]);
                 let a = self.rand16();
                 self.out.extend([a as u8 & 31, (a >> 8) as u8 & 31]);
+
                 let b = self.rand16();
                 self.out.extend([b as u8 & 7, (b >> 8) as u8 & 7]);
+
                 self.out.extend([23, 0, 0xC2, 0x1E, 0]);
             }
             29 => {
                 self.out.extend([23, 0, 0xC2, 6, 0]);
                 let t = (self.rand16() as u8 & 3) + 1;
                 self.out.extend([t, 0]);
+
                 let x = (self.rand_x() >> 3) as u8;
                 let y = (self.rand_y() >> 3) as u8;
                 self.out.extend([x, y]);
+
                 let r = self.rand16();
                 let l = r as u8;
                 self.out
@@ -319,6 +329,7 @@ fn upload_bitmap() -> Vec<u8> {
             out.extend([x << 4, y << 4, (x ^ y) << 4, 255]);
         }
     }
+
     out
 }
 
@@ -336,12 +347,14 @@ fn upload_tiles() -> Vec<u8> {
             });
         }
     }
+
     out.extend([23, 0, 0xC2, 0x10, 0, 0, 0, 0]);
     for y in 0..32u8 {
         for x in 0..32u8 {
             out.extend([23, 0, 0xC2, 0x11, 0, x, y, (3 * x + y) % 5, (x ^ y) & 3]);
         }
     }
+
     out.extend([23, 0, 0xC2, 0x18, 0, 2, 0, 0]);
     out
 }
@@ -362,6 +375,7 @@ impl Results {
             s += &format!("{:>12}", format!("Mode {m}"));
         }
         s += "\n";
+
         for (t, name) in TESTS.iter().enumerate() {
             s += &format!("{name:30}");
             for r in &self.rates {
@@ -369,14 +383,17 @@ impl Results {
             }
             s += "\n";
         }
+
         let gm = |v: &mut dyn Iterator<Item = f64>| {
             let (sum, n) = v.fold((0.0, 0), |(s, n), x| (s + x.max(0.01).ln(), n + 1));
             (sum / f64::from(n)).exp()
         };
+
         s += &format!("{:30}", "Mode score");
         for r in &self.rates {
             s += &format!("{:>12.1}", gm(&mut r.iter().copied()));
         }
+
         let all = gm(&mut self.rates.iter().flat_map(|r| r.iter().copied()));
         s += &format!("\n\nOverall score: {all:.1}\n");
         s
@@ -394,6 +411,7 @@ impl<H: Hal> RustyVdp<H> {
             crate::draw::PAINT_SET,
             self.screen_rect(),
         );
+
         let mut time = |name: &str, f: &mut dyn FnMut(&mut Self, u32)| {
             let t = Instant::now();
             for i in 0..n {
@@ -402,6 +420,7 @@ impl<H: Hal> RustyVdp<H> {
             let us = t.elapsed().as_secs_f64() * 1e6 / f64::from(n);
             out += &format!("  {name}: {us:.2}us\n");
         };
+
         time("hal fill 1x1", &mut |v, i| {
             v.hal
                 .video_fill_rect((i % 320) as u16, (i % 240) as u16, 1, 1, 1)
@@ -432,6 +451,7 @@ impl<H: Hal> RustyVdp<H> {
             v.hide_sprites();
             v.show_sprites();
         });
+
         let mut g = Gen {
             seed: SEED,
             mask: 1,
@@ -442,6 +462,7 @@ impl<H: Hal> RustyVdp<H> {
             row: 0,
             out: Vec::with_capacity(256),
         };
+
         time("Pixels iteration", &mut |v, _| {
             g.out.clear();
             g.iteration(6);
@@ -458,6 +479,7 @@ impl<H: Hal> RustyVdp<H> {
         time("VDU 18,0,c", &mut |v, i| {
             v.write_vdu(&[18, 0, (i % 63 + 1) as u8, 0])
         });
+
         let start = Instant::now();
         time("Pixels iteration + elapsed", &mut |v, _| {
             g.out.clear();
@@ -469,6 +491,7 @@ impl<H: Hal> RustyVdp<H> {
         time("Instant::now", &mut |_, _| {
             core::hint::black_box(Instant::now());
         });
+
         out
     }
 
@@ -476,6 +499,7 @@ impl<H: Hal> RustyVdp<H> {
     pub fn bench(&mut self, modes: &[u8], per_test: Duration) -> Results {
         self.write_vdu(&upload_bitmap());
         self.write_vdu(&upload_tiles());
+
         let mut rates = Vec::new();
         for &mode in modes {
             self.write_vdu(&[22, mode]);
@@ -487,6 +511,7 @@ impl<H: Hal> RustyVdp<H> {
             }
             rates.push(r);
         }
+
         Results {
             modes: modes.to_vec(),
             rates,
@@ -504,11 +529,13 @@ impl<H: Hal> RustyVdp<H> {
             row: 0,
             out: Vec::with_capacity(256),
         };
+
         // prepare
         g.out.extend(SEQ_PREP);
         g.out.extend([17, mask, 18, 0, mask]);
         g.setup(test);
         self.write_vdu(&g.out);
+
         let start = Instant::now();
         let mut count = 0u32;
         loop {
@@ -516,22 +543,27 @@ impl<H: Hal> RustyVdp<H> {
             if g.auto_colour && count.is_multiple_of(16) {
                 g.rand_colour();
             }
+
             g.iteration(test);
+
             // On an Agon the next operation's bytes follow at once; here
             // nothing would, and commands that look ahead (a path point,
             // waiting to see if the path goes on) would wait out their
             // timeout. VDU 0 does nothing, and ends the wait.
             g.out.push(0);
             self.write_vdu(&g.out);
+
             count += 1;
             if start.elapsed() >= per_test {
                 break;
             }
         }
+
         let rate = f64::from(count) / start.elapsed().as_secs_f64();
         g.out.clear();
         g.teardown(test);
         self.write_vdu(&g.out);
+
         rate
     }
 }
@@ -554,6 +586,7 @@ mod tests {
             row: 0,
             out: Vec::new(),
         };
+
         // h=AC l=E1: h1 = (0<<7 | E1>>1) ^ AC = 70 ^ AC = DC;
         // l1 = (1<<7 | DC>>1) ^ E1 = EE ^ E1 = 0F; h2 = 0F ^ DC = D3.
         assert_eq!(g.rand16(), 0xD30F);
@@ -563,6 +596,7 @@ mod tests {
     fn every_test_runs_in_every_mode() {
         let mut vdp = booted_vdp(&[]);
         let r = vdp.bench(&[11, 8], Duration::from_millis(1));
+
         assert!(r.rates.iter().all(|m| m.iter().all(|&x| x > 0.0)));
         assert!(r.table().contains("Overall score"));
     }

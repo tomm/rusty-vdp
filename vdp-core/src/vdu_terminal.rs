@@ -24,6 +24,7 @@ impl<H: Hal> RustyVdp<H> {
         if std::mem::take(&mut self.mouse.terminal_pointer) {
             self.hide_mouse_cursor();
         }
+
         if std::mem::take(&mut self.mouse.terminal_enabled) {
             self.disable_mouse();
         }
@@ -117,15 +118,18 @@ impl<H: Hal> TermHost for RustyVdp<H> {
     fn draw(&mut self, cmd: Draw) {
         let screen = self.screen_rect();
         let c = self.fabgl_canvas;
+
         let (pen, brush) = if c.swap {
             (c.brush, c.pen)
         } else {
             (c.pen, c.brush)
         };
+
         let rgb222 = |c: Rgb| Rgb222::from_levels(c[0] >> 6, c[1] >> 6, c[2] >> 6);
         let pen = self.pen(rgb222(pen), PAINT_SET, screen);
         let brush = self.pen(rgb222(brush), PAINT_SET, screen);
         let line = |v: &mut Self, a, b| v.draw_line(a, b, false, false, false, pen);
+
         match cmd {
             Draw::Clear => {
                 self.fabgl_canvas = FabCanvas {
@@ -135,6 +139,7 @@ impl<H: Hal> TermHost for RustyVdp<H> {
                     swap: false,
                 };
                 self.graphics.line.thickness = 1;
+
                 let black = self.pen(Rgb222::BLACK, PAINT_SET, screen);
                 self.paint_rect(screen, black);
             }
@@ -144,6 +149,7 @@ impl<H: Hal> TermHost for RustyVdp<H> {
             Draw::Rect(x1, y1, x2, y2, false) => {
                 let (x1, x2) = (x1.min(x2), x1.max(x2));
                 let (y1, y2) = (y1.min(y2), y1.max(y2));
+
                 line(self, (x1 + 1, y1), (x2, y1));
                 line(self, (x2, y1 + 1), (x2, y2));
                 line(self, (x2 - 1, y2), (x1, y2));
@@ -178,6 +184,7 @@ impl<H: Hal> TermHost for RustyVdp<H> {
                 let (Ok(width), Ok(height)) = (u16::try_from(width), u16::try_from(height)) else {
                     return;
                 };
+
                 let format = match format {
                     SpriteFormat::Mask(c) => {
                         Format::Mask(Rgb222::from_levels(c[0] >> 6, c[1] >> 6, c[2] >> 6))
@@ -185,16 +192,19 @@ impl<H: Hal> TermHost for RustyVdp<H> {
                     SpriteFormat::Rgba2222 => Format::Rgba2222,
                     SpriteFormat::Rgba8888 => Format::Rgba8888,
                 };
+
                 let bitmap = Bitmap {
                     width,
                     height,
                     format,
                     data: BlockData::new(data),
                 };
+
                 self.hide_sprites();
                 let Some(s) = self.terminal_sprite(index) else {
                     return;
                 };
+
                 s.frames.push(bitmap);
                 self.sprites.terminal_shown = true;
                 self.show_sprites();
@@ -208,12 +218,14 @@ impl<H: Hal> TermHost for RustyVdp<H> {
                 y,
             } => {
                 self.hide_sprites();
+
                 if let Some(s) = self.terminal_sprite(index) {
                     s.visible = visible;
                     s.current_frame = frame;
                     // FabGL's sprite positions are 16-bit.
                     (s.x, s.y) = (x as i16, y as i16);
                 }
+
                 self.show_sprites();
             }
         }
@@ -260,6 +272,7 @@ impl<H: Hal> TermHost for RustyVdp<H> {
             self.mouse.enabled = true;
             self.mouse.terminal_enabled = true;
         }
+
         self.mouse.terminal_pointer = show;
         if show {
             let (w, h) = self.screen_size();
@@ -273,10 +286,12 @@ impl<H: Hal> TermHost for RustyVdp<H> {
 
     fn mouse_status(&mut self) -> (i32, i32, i32, u8) {
         let m = &self.mouse;
+
         // PS/2's buttons are left, right, middle; FabGL's reply has left,
         // middle, right.
         let b = m.buttons;
         let buttons = (b & 1) | (b >> 1 & 2) | (b << 1 & 4);
+
         (i32::from(m.x), i32::from(m.y), i32::from(m.wheel), buttons)
     }
 
@@ -318,10 +333,13 @@ impl<H: Hal> RustyVdp<H> {
         if self.terminal_state == TerminalState::Disabled {
             return;
         }
+
         self.terminal = None;
         self.terminal_state = TerminalState::Disabled;
+
         self.terminal_sprites_end();
         self.terminal_mouse_end();
+
         let mode = self.mode.info.mode;
         self.vdu_mode(mode);
     }
@@ -340,10 +358,12 @@ impl<H: Hal> RustyVdp<H> {
     fn with_terminal<R>(&mut self, f: impl FnOnce(&mut Terminal, &mut Self) -> R) -> Option<R> {
         let mut t = self.terminal.take()?;
         let r = f(&mut t, self);
+
         // A quit in `f` has already dropped it.
         if self.terminal_state != TerminalState::Disabled {
             self.terminal = Some(t);
         }
+
         Some(r)
     }
 
@@ -353,6 +373,7 @@ impl<H: Hal> RustyVdp<H> {
         if let Some(ev) = self.with_terminal(|t, v| t.write(c, v)) {
             self.terminal_event(ev);
         }
+
         let frame = self.frame_duration();
         self.show_sprites_after(frame);
     }
@@ -363,14 +384,17 @@ impl<H: Hal> RustyVdp<H> {
         if self.terminal_state == TerminalState::Disabled {
             return false;
         }
+
         // agon-vdp's emergency exit: Ctrl + Alt + F12, which the terminal
         // still sends on.
         let m = item.modifiers;
         let quit = item.vk == vk::F1 + 11 && m.ctrl && (m.lalt || m.ralt);
         self.with_terminal(|t, v| t.key(item, v));
+
         if quit {
             self.stop_terminal();
         }
+
         true
     }
 
@@ -383,6 +407,7 @@ impl<H: Hal> RustyVdp<H> {
                 self.terminal_next_blink = next;
             }
         }
+
         self.terminal_next_blink.saturating_duration_since(now)
     }
 
@@ -398,22 +423,27 @@ impl<H: Hal> RustyVdp<H> {
         if self.terminal_state != TerminalState::Enabled {
             return false;
         }
+
         if let Some(input) = self.pending_input.pop_front() {
             self.terminal_input(input);
             return true;
         }
+
         if let Some(c) = self.injected.pop_front() {
             self.terminal_write(c);
             return true;
         }
+
         let now = Instant::now();
         let mut timeout = COMMS_TIMEOUT.min(self.terminal_tick(now));
+
         // `ESC _ Y`: a delay, in which only keys are read.
         let delayed = self
             .terminal
             .as_ref()
             .and_then(|t| t.delay_until)
             .filter(|&t| t > now);
+
         let input = match delayed {
             Some(until) => {
                 timeout = timeout.min(until - now);
@@ -426,12 +456,14 @@ impl<H: Hal> RustyVdp<H> {
                 self.hal.read_input(timeout)
             }
         };
+
         match input {
             Some(input) => self.terminal_input(input),
             None => {
                 self.show_sprites();
             }
         }
+
         true
     }
 

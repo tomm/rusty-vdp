@@ -33,6 +33,7 @@ fn boot(vdp: &mut RustyVdp<AgonHAL>) {
             None => debug_log!(vdp, "STARTUP_MODE {MODE}: no such mode\r\n"),
         }
     }
+
     vdp.boot();
 }
 
@@ -52,6 +53,7 @@ fn memory_report(vdp: &mut RustyVdp<AgonHAL>) {
     let mut big = vec![0u8; 256 * 1024];
     *big.last_mut().unwrap() = 0xa5;
     let small = Box::new([0u8; 64]);
+
     // DMA buffers must be in internal DRAM.
     let mut dma = CapsBuffer::<u32>::dma(1024).expect("DMA buffer allocation failed");
     dma[1023] = 0xdead_beef;
@@ -89,6 +91,7 @@ fn bench_probe(vdp: &mut RustyVdp<AgonHAL>) {
     struct Vdp(*mut RustyVdp<AgonHAL>);
     // SAFETY: the main task waits on the thread, leaving the VDP alone.
     unsafe impl Send for Vdp {}
+
     let p = Vdp(vdp);
     let table = std::thread::Builder::new()
         .stack_size(64 * 1024)
@@ -107,6 +110,7 @@ fn bench_probe(vdp: &mut RustyVdp<AgonHAL>) {
         .expect("bench thread")
         .join()
         .expect("bench thread panicked");
+
     debug_log!(
         vdp,
         "BENCH-BEGIN\r\n{}BENCH-END\r\n",

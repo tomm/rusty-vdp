@@ -65,32 +65,40 @@ impl Compressor {
         if self.window_size < len {
             return false;
         }
+
         let Some(start) = (0..=self.window_size - len).find(|&s| self.matches(s, len)) else {
             return false;
         };
+
         self.write_bit(code.0);
         self.write_bit(code.1);
         self.write_byte(start as u8);
+
         self.string_size -= len;
         self.string_read = (self.string_read + len) % STRING_SIZE;
+
         true
     }
 
     fn compress(&mut self, byte: u8) {
         self.string[self.string_write] = byte;
         self.string_write = (self.string_write + 1) % STRING_SIZE;
+
         if self.string_size < STRING_SIZE {
             self.string_size += 1;
         } else {
             self.string_read = (self.string_read + 1) % STRING_SIZE;
         }
+
         if self.string_size < STRING_SIZE {
             return;
         }
+
         if self.find(16, (true, true)) || self.find(8, (true, false)) || self.find(4, (false, true))
         {
             return;
         }
+
         // Write the oldest byte as itself, and add it to the window.
         let old = self.string[self.string_read];
         self.string_read = (self.string_read + 1) % STRING_SIZE;
@@ -98,6 +106,7 @@ impl Compressor {
         self.write_bit(false);
         self.write_byte(old);
         self.string_size -= 1;
+
         self.window[self.window_write] = old;
         self.window_write = (self.window_write + 1) % WINDOW_SIZE;
         if self.window_size < WINDOW_SIZE {
@@ -113,9 +122,11 @@ impl Compressor {
             self.string_size -= 1;
             self.string_read = (self.string_read + 1) % STRING_SIZE;
         }
+
         if self.out_bits > 0 {
             self.output.push(self.out_byte << (8 - self.out_bits));
         }
+
         self.output
     }
 }
@@ -134,6 +145,7 @@ pub fn compress<'a>(blocks: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
         out_bits: 0,
         output: Vec::new(),
     };
+
     // The header goes through the bit writer, which is byte-aligned here.
     for &b in b"Cmp" {
         c.write_byte(b);
@@ -142,6 +154,7 @@ pub fn compress<'a>(blocks: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
     for _ in 0..4 {
         c.write_byte(0);
     }
+
     let mut size = 0u32;
     for block in blocks {
         size = size.wrapping_add(block.len() as u32);
@@ -149,8 +162,10 @@ pub fn compress<'a>(blocks: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
             c.compress(b);
         }
     }
+
     let mut out = c.finish();
     out[4..8].copy_from_slice(&size.to_le_bytes());
+
     out
 }
 
@@ -194,6 +209,7 @@ impl Decompressor {
         if self.output.len() >= self.size {
             return false;
         }
+
         self.output.push(byte);
         true
     }
@@ -206,10 +222,12 @@ impl Decompressor {
             if self.code_bits < 10 {
                 continue;
             }
+
             let command = self.code >> 8 & 3;
             let value = self.code as u8;
             self.code = 0;
             self.code_bits = 0;
+
             let len = match command {
                 0 => {
                     self.window[self.window_write] = value;
@@ -224,6 +242,7 @@ impl Decompressor {
                 2 => 8,
                 _ => 16,
             };
+
             for i in 0..len {
                 let b = self.window[(usize::from(value) + i) % WINDOW_SIZE];
                 if !self.write(b) {
@@ -258,10 +277,12 @@ mod tests {
         let c = compress([data]);
         let size = original_size(&c).unwrap();
         assert_eq!(size as usize, data.len());
+
         let mut d = Decompressor::new(size);
         for &b in &c[HEADER_SIZE..] {
             d.decompress(b);
         }
+
         assert_eq!(d.len(), data.len());
         d.finish()
     }
@@ -278,6 +299,7 @@ mod tests {
     fn short_and_random_data_round_trip() {
         assert_eq!(round_trip(b"abc"), b"abc");
         assert_eq!(round_trip(b""), b"");
+
         let mut x = 12345u32;
         let data: Vec<u8> = (0..1000)
             .map(|_| {
@@ -285,6 +307,7 @@ mod tests {
                 (x >> 16) as u8
             })
             .collect();
+
         assert_eq!(round_trip(&data), data);
     }
 
