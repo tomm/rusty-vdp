@@ -8,10 +8,11 @@ use crate::bitmaps::{Bitmap, Format};
 use crate::buffers::BlockData;
 use crate::draw::PAINT_SET;
 use crate::keyboard::{KeyItem, Leds, vk};
+use crate::packed::{self, Brush, GlyphPaint, Rows};
 use crate::protocol::COMMS_TIMEOUT;
 use crate::terminal::{
-    Draw, FabCanvas, FontData, GlyphOptions, SpriteCmd, SpriteFormat, TermEvent, TermFont,
-    TermHost, Terminal, colours::Rgb,
+    CellPaint, Draw, FabCanvas, FontData, GlyphOptions, SpriteCmd, SpriteFormat, TermEvent,
+    TermFont, TermHost, Terminal, colours::Rgb, swap_values,
 };
 use crate::text::Rect;
 use crate::video::Rgb222;
@@ -78,6 +79,87 @@ impl<H: Hal> TermHost for RustyVdp<H> {
     fn move_rows(&mut self, sy: u16, h: u16, dy: u16) {
         let w = self.mode.info.width;
         self.hal.video_move_rows(sy, h, dy, w);
+    }
+
+    fn swap_pixels(&mut self, x: u16, y: u16, w: u16, h: u16, a: u8, b: u8) {
+        let (x0, x1) = (usize::from(x), usize::from(x) + usize::from(w));
+
+        if let Some((bpp, mut rows)) = self.hal.video_rows() {
+            for y in y..y + h {
+                packed::swap(rows.row(y.into()), bpp, x0, x1, a, b);
+            }
+            return;
+        }
+
+        let mut row = vec![0; usize::from(w)];
+        for y in y..y + h {
+            self.hal.video_read_span(x, y, &mut row);
+            swap_values(&mut row, a, b);
+            self.hal.video_write_span(x, y, &row);
+        }
+    }
+
+    fn paint_cell(&mut self, cell: &CellPaint) -> bool {
+        let Some((bpp, mut rows)) = self.hal.video_rows() else {
+            return false;
+        };
+
+        let shift = bpp.trailing_zeros();
+        let (x, y) = (usize::from(cell.x), usize::from(cell.y));
+        let pen = packed::replicate(bpp, cell.pen);
+        let nothing = Brush { clear: 0, flip: 0 };
+        let solid = |flip| Brush { clear: !0, flip };
+
+        let paint = match cell.brush {
+            Some(brush) => {
+                let brush = packed::replicate(bpp, brush);
+                GlyphPaint {
+                    cell: solid(brush),
+                    set: Brush {
+                        clear: 0,
+                        flip: brush ^ pen,
+                    },
+                }
+            }
+            None => GlyphPaint {
+                cell: nothing,
+                set: solid(pen),
+            },
+        };
+
+        // Eight rows of 8 pixels at a time, then any others one by one.
+        let all = !0 << (8 - cell.width);
+        let (eights, rest) = if cell.width == 8 {
+            cell.rows.as_chunks::<8>()
+        } else {
+            (&[][..], cell.rows)
+        };
+
+        for (i, glyph) in eights.iter().enumerate() {
+            packed::paint_glyph(&mut rows, shift, (x, y + i * 8), glyph, paint);
+        }
+        for (i, &bits) in rest.iter().enumerate() {
+            let words = rows.row(y + eights.len() * 8 + i);
+            packed::paint_cell_row(words, shift, x, all, bits, paint);
+        }
+
+        if let Some(bold) = cell.bold {
+            let paint = GlyphPaint {
+                cell: nothing,
+                set: solid(packed::replicate(bpp, bold)),
+            };
+
+            for (i, &bits) in cell.rows.iter().enumerate() {
+                let right = bits >> 1 & !bits & all;
+                packed::paint_cell_row(rows.row(y + i), shift, x, all, right, paint);
+            }
+        }
+
+        true
+    }
+
+    fn input_waiting(&self) -> bool {
+        self.hal.serial_ready() || !self.injected.is_empty()
     }
 
     fn send(&mut self, data: &[u8]) {
@@ -367,10 +449,25 @@ impl<H: Hal> RustyVdp<H> {
         Some(r)
     }
 
-    /// A byte from the eZ80 for the terminal.
+    /// A byte from the eZ80 for the terminal, and those after it that have
+    /// already arrived (a buffer of the HAL's at most): what is done around
+    /// them would take longer than most of them do.
     fn terminal_write(&mut self, c: u8) {
         self.hide_sprites();
-        if let Some(ev) = self.with_terminal(|t, v| t.write(c, v)) {
+
+        let ev = self.with_terminal(|t, v| {
+            let mut c = c;
+            loop {
+                let ev = t.write(c, v);
+                if ev.is_some() || t.delay_until.is_some() || !v.injected.is_empty() {
+                    return ev;
+                }
+
+                [c] = v.hal.serial_take()?;
+            }
+        });
+
+        if let Some(ev) = ev {
             self.terminal_event(ev);
         }
 

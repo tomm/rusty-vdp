@@ -16,8 +16,8 @@
 ; that still works.
 ;
 ; Results are printed once terminal mode has ended, with the "printer" on
-; (VDU 2), so they go to DBGSerial as well as to the screen. ESC (checked
-; between tests) aborts.
+; (VDU 2), so they go to DBGSerial as well as to the screen, and written to
+; termbench_results.txt. ESC (checked between tests) aborts.
 ;
 ; Exercised once a mode, but not timed: BEL and FabGL's sounds (agon-vdp
 ; allocates a sound generator for each). Not here: what depends on or changes
@@ -39,6 +39,8 @@
 ; ---------------------------------------------------------------------------
 ; Constants
 
+mos_save:	equ $02
+mos_del:	equ $05
 mos_sysvars:	equ $08
 mos_setintvector: equ $14
 
@@ -107,6 +109,7 @@ start:
 	call print_report
 	ld a,3
 	rst.lil $10
+	call save_report
 	jr @exit
 
 @aborted:
@@ -1395,9 +1398,13 @@ q_sprites_free:	.dl e_sprites_free-q_sprites_free-3
 		.db ESC, "_GSPRITECOUNT0$"
 e_sprites_free:
 
+fname:		.asciz "termbench_results.txt"
+
 msg_start:	.db "termbench: 47 tests in 4 modes, about 7 minutes.", 13, 10
 		.asciz "Press ESC to abort (checked between tests).", 13, 10
-msg_abort:	.asciz "termbench: aborted, no results.", 13, 10
+msg_abort:	.asciz "termbench: aborted, no results written.", 13, 10
+msg_saved:	.asciz 13, 10, "Results written to termbench_results.txt", 13, 10
+msg_save_failed: .asciz 13, 10, "Could not write termbench_results.txt", 13, 10
 msg_failed:	.asciz "termbench: the terminal stopped answering in test: "
 msg_crlf:	.asciz 13, 10
 

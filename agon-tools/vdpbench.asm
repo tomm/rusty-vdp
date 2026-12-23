@@ -946,27 +946,6 @@ it_tile:
 
 	include "bench_report.inc"
 
-save_report:
-	ld hl,fname
-	ld a,mos_del
-	rst.lil $08			; fails harmlessly if it is not there
-	ld hl,(out_end)
-	ld de,outbuf
-	or a
-	sbc hl,de
-	push hl
-	pop bc
-	ld hl,fname
-	ld de,outbuf
-	ld a,mos_save
-	rst.lil $08
-	or a
-	ld hl,msg_saved
-	jr z,@ok
-	ld hl,msg_save_failed
-@ok:
-	jp print_z
-
 ; Print the zero-terminated string at HL.
 print_z:
 	ld bc,0

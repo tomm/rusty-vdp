@@ -115,6 +115,39 @@ pub fn xor(words: &mut [u32], bpp: u8, x0: usize, x1: usize, value: u8) {
     );
 }
 
+/// In pixels `x0..x1` of a row, those of value `a` become `b`, and the other
+/// way.
+pub fn swap(words: &mut [u32], bpp: u8, x0: usize, x1: usize, a: u8, b: u8) {
+    let (ra, rb) = (replicate(bpp, a), replicate(bpp, b));
+    let (both, all) = (ra ^ rb, replicate(bpp, 0xff));
+
+    // What to flip in a word: the pixels that are either value, by the bits
+    // the two differ in.
+    let flips = move |w: u32| {
+        let other = not_zero(bpp, w ^ ra) & not_zero(bpp, w ^ rb);
+        !(other * u32::from(0xffu8 >> (8 - bpp))) & all & both
+    };
+
+    change(
+        words,
+        bpp,
+        x0,
+        x1,
+        |w, mask| w ^ flips(w) & mask,
+        |words| {
+            // Most words are the same as the one before: background.
+            let (mut last, mut flip) = (ra, both);
+            for w in words {
+                if *w != last {
+                    last = *w;
+                    flip = flips(last);
+                }
+                *w = last ^ flip;
+            }
+        },
+    );
+}
+
 /// Pixel value `x` of a row.
 #[inline]
 pub fn pixel(words: &[u32], bpp: u8, x: usize) -> u8 {
@@ -616,8 +649,22 @@ pub struct GlyphPaint {
 /// from pixel `x`.
 #[inline(always)]
 pub fn paint_glyph_row(words: &mut [u32], shift: u32, x: usize, bits: u8, paint: GlyphPaint) {
+    paint_cell_row(words, shift, x, 0xff, bits, paint);
+}
+
+/// The same for a cell that is only the pixels set in `cell`.
+#[inline(always)]
+pub fn paint_cell_row(
+    words: &mut [u32],
+    shift: u32,
+    x: usize,
+    cell: u8,
+    bits: u8,
+    paint: GlyphPaint,
+) {
     let masks = &GLYPH_MASKS[shift as usize & 3];
-    let (left, right) = (masks[usize::from(bits >> 4)], masks[usize::from(bits & 15)]);
+    let halves = |bits: u8| (masks[usize::from(bits >> 4)], masks[usize::from(bits & 15)]);
+    let ((left, right), (all_left, all_right)) = (halves(bits), halves(cell));
     let bit = x << shift;
 
     let mut half = |bit: usize, mask: u32, all: u32| {
@@ -629,11 +676,11 @@ pub fn paint_glyph_row(words: &mut [u32], shift: u32, x: usize, bits: u8, paint:
     };
 
     if shift == 3 {
-        half(bit, left, !0);
-        half(bit + 32, right, !0);
+        half(bit, left, all_left);
+        half(bit + 32, right, all_right);
     } else {
         let bits = 4 << shift;
-        half(bit, left | right << bits, !0 >> (32 - 2 * bits));
+        half(bit, left | right << bits, all_left | all_right << bits);
     }
 }
 
@@ -1456,6 +1503,33 @@ mod tests {
 
             let expected: Vec<u8> = values.iter().map(|&v| 0x40 | v).collect();
             assert_eq!(sent(&out), expected, "{bpp} bpp");
+        }
+    }
+
+    #[test]
+    fn swap_changes_only_two_values() {
+        for bpp in [1u8, 2, 4, 8] {
+            let top = 0xff >> (8 - bpp);
+            let before: Vec<u32> = (1..=8u32).map(|i| i.wrapping_mul(0x9e37_79b9)).collect();
+            let pixels = 256 / usize::from(bpp);
+
+            for (a, b) in [(0, top), (top, 0), (1, 0), (1, 1), (top / 3, top / 2)] {
+                for (x0, x1) in [(0, pixels), (3, 5), (5, pixels - 3), (7, 7)] {
+                    let mut words = before.clone();
+                    swap(&mut words, bpp, x0, x1, a, b);
+
+                    for x in 0..pixels {
+                        let was = pixel(&before, bpp, x);
+                        let want = match was {
+                            _ if !(x0..x1).contains(&x) => was,
+                            v if v == a => b,
+                            v if v == b => a,
+                            v => v,
+                        };
+                        assert_eq!(pixel(&words, bpp, x), want, "{bpp} bits, {a}-{b}, x {x}");
+                    }
+                }
+            }
         }
     }
 

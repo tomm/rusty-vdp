@@ -1,0 +1,62 @@
+
+Agon VDP terminal mode benchmark (termbench)
+
+Each test repeats one operation for 120 ticks of sysvar_time
+(60 vsyncs, 2 seconds at 60Hz). Figures are operations per second;
+scores are geometric means.
+* agon-vdp does not have these, and takes them as other attributes.
+
+                                  Mode 6      Mode 5      Mode 4      Mode 3
+                               2 colours   4 colours  16 colours  64 colours
+----------------------------------------------------------------------------
+Text: 64 chars at CUP              100.6       101.6       100.9       124.7
+Text: 78 char line, scroll          58.1        58.1        59.0        68.4
+Text: 160 chars, wrapping           29.5        29.0        29.5        34.1
+SGR: 8x 16 colours                 222.2       226.2       228.1       270.0
+SGR: 8x 256 colours *              157.3       158.3       159.3       184.0
+SGR: 8x true colour *              107.2       109.0       108.1       118.0
+SGR: 8 styles                      199.6       201.6       201.6       242.9
+Double width/height lines           84.7        85.7        84.3       106.6
+DEC line drawing                   281.6       283.5       283.5       364.9
+Insert mode, 8 chars               408.3       397.7       397.7       427.7
+Tabs, tab stops, BS, CR            410.1       411.1       413.1       512.4
+Cursor movement, 9 moves           668.0       670.0       664.0       783.0
+Save + restore cursor x2           996.0      1002.0      1003.0      1169.0
+Erase screen                       124.2       122.5       120.8       117.4
+Erase below + above cursor         225.0       225.0       222.1       222.1
+Erase in line x4                   562.6       561.6       562.6       646.0
+Selective erase                    256.4       258.3       257.4       289.3
+Insert + delete chars              714.0       710.1       710.1       806.5
+Insert + delete lines              106.4       106.4       106.4       106.8
+Scrolling region up + down         101.2       101.5       101.5       110.7
+Scroll up + down (SU, SD)           43.6        43.6        43.6        44.1
+Fill with E (DECALN)               288.9       287.0       288.9       292.3
+Alternate screen + back            523.2       528.1       526.2       645.2
+Reverse video + back                14.4        13.6        13.0        36.1
+Set + reset 13 modes               207.0       210.0       210.0       248.0
+11 reports, round trip             247.0       246.0       247.0       266.0
+Suspend, VDU text, resume          275.0       273.0       275.0       323.0
+VT52 mode                          115.4       113.5       114.4       125.5
+ADM-3A emulation                   243.8       240.9       244.8       287.4
+Terminal type change               296.1       300.0       301.9       378.6
+FabGL: cursor, colour, text        899.0       902.0       902.0       979.0
+FabGL: insert/delete 160           620.3       597.0       593.2       563.2
+FabGL: clear x2                    198.7       192.1       188.4       183.7
+FabGL: 4 pixels                    489.0       513.0       511.0       530.0
+FabGL: lines                       908.0       953.0       955.0       973.0
+FabGL: lines 4px thick             871.0       918.0       917.0       926.0
+FabGL: rectangles                  863.0       904.0       903.0       915.0
+FabGL: filled rectangles           818.0       856.0       858.0       861.0
+FabGL: ellipses <=64               884.0       932.0       931.0       949.0
+FabGL: filled ellipses <=64        742.0       764.0       765.0       799.0
+FabGL: paths, 4 points             561.0       579.0       586.0       580.0
+FabGL: filled paths                535.0       553.0       555.0       550.0
+FabGL: scroll x and y              620.6       516.3       373.5       233.3
+FabGL: sprite move                 659.0       648.1       641.3       736.7
+Load 8x8 font + text               109.8       108.3       108.0       109.8
+Reset (RIS)                        255.4       252.9       248.0       241.1
+132 columns + back                  54.1        53.4        53.4        53.4
+----------------------------------------------------------------------------
+Mode score                         261.3       261.3       259.2       285.7
+
+Overall score (all modes): 266.3

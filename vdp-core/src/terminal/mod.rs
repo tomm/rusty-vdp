@@ -41,6 +41,25 @@ pub(crate) trait TermHost {
     fn write_span(&mut self, x: u16, y: u16, pixels: &[u8]);
     fn read_span(&mut self, x: u16, y: u16, pixels: &mut [u8]);
     fn fill_rect(&mut self, x: u16, y: u16, w: u16, h: u16, pixel: u8);
+    /// Pixels `a` of a rectangle on the screen become `b`, and the other way
+    /// (FabGL's `swapFGBG`).
+    fn swap_pixels(&mut self, x: u16, y: u16, w: u16, h: u16, a: u8, b: u8) {
+        let mut row = vec![0u8; usize::from(w)];
+        for y in y..y + h {
+            self.read_span(x, y, &mut row);
+            swap_values(&mut row, a, b);
+            self.write_span(x, y, &row);
+        }
+    }
+    /// Paint a glyph up to 8 pixels wide, all of it on the screen; `false`,
+    /// drawing nothing, if the host can only draw spans.
+    fn paint_cell(&mut self, _cell: &CellPaint) -> bool {
+        false
+    }
+    /// Whether more input from the eZ80 has already arrived.
+    fn input_waiting(&self) -> bool {
+        false
+    }
     fn copy_rect(&mut self, sx: u16, sy: u16, w: u16, h: u16, dx: u16, dy: u16);
     /// Move rows `sy..sy + h`, across the screen, to `dy..dy + h`; the
     /// other rows between them are left unspecified ([`crate::Hal::video_move_rows`]).
@@ -79,6 +98,17 @@ pub(crate) trait TermHost {
     /// `ESC _ M`: the mouse's position, wheel movement and buttons (bit 0
     /// left, 1 middle, 2 right).
     fn mouse_status(&mut self) -> (i32, i32, i32, u8);
+}
+
+/// Those of `pixels` that are `a` become `b`, and the other way.
+pub(crate) fn swap_values(pixels: &mut [u8], a: u8, b: u8) {
+    for p in pixels {
+        if *p == a {
+            *p = b;
+        } else if *p == b {
+            *p = a;
+        }
+    }
 }
 
 /// The terminal's sprites, which FabGL gives the display controller in
@@ -213,13 +243,120 @@ pub(crate) struct GlyphOptions {
     pub protected: bool,
 }
 
-/// A character on the screen (FabGL's glyph map item).
+/// A character on the screen (FabGL's glyph map item), in 32 bits as there,
+/// since scrolling, erasing and the like go through thousands: from bit 0,
+/// the character, its colours (2 bits a component, all that the screen
+/// shows) and its options.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Cell {
-    pub ch: u8,
-    pub fg: Rgb,
-    pub bg: Rgb,
-    pub opts: GlyphOptions,
+pub(crate) struct Cell(u32);
+
+impl Cell {
+    const FG: u32 = 8;
+    const BG: u32 = 14;
+    const BLANK: u32 = 1 << 25;
+    const BLINK: u32 = 1 << 27;
+    const PROTECTED: u32 = 1 << 28;
+    const DOUBLE_WIDTH: u32 = 29;
+
+    pub(crate) fn new(ch: u8, fg: Rgb, bg: Rgb, o: GlyphOptions) -> Self {
+        let rgb222 = |c: Rgb| u32::from(c[0] >> 6 | c[1] >> 6 << 2 | c[2] >> 6 << 4);
+        let options = u32::from(o.fill_background) << 20
+            | u32::from(o.bold) << 21
+            | u32::from(o.reduce_luminosity) << 22
+            | u32::from(o.italic) << 23
+            | u32::from(o.invert) << 24
+            | u32::from(o.underline) << 26;
+
+        Cell(u32::from(ch) | rgb222(fg) << Self::FG | rgb222(bg) << Self::BG | options)
+            .with(Self::BLANK, o.blank)
+            .with(Self::BLINK, o.blink)
+            .with(Self::PROTECTED, o.protected)
+            .with_double_width(o.double_width)
+    }
+
+    fn with(self, bit: u32, on: bool) -> Self {
+        Cell(if on { self.0 | bit } else { self.0 & !bit })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ch(self) -> u8 {
+        self.0 as u8
+    }
+
+    pub(crate) fn double_width(self) -> u8 {
+        (self.0 >> Self::DOUBLE_WIDTH) as u8 & 3
+    }
+
+    fn with_double_width(self, value: u8) -> Self {
+        let field = 3 << Self::DOUBLE_WIDTH;
+        Cell(self.0 & !field | u32::from(value & 3) << Self::DOUBLE_WIDTH)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn blank(self) -> bool {
+        self.0 & Self::BLANK != 0
+    }
+
+    fn blink(self) -> bool {
+        self.0 & Self::BLINK != 0
+    }
+
+    fn protected(self) -> bool {
+        self.0 & Self::PROTECTED != 0
+    }
+}
+
+/// The characters on a screen. Scrolling only changes which of `cells` each
+/// row is.
+#[derive(Clone, Debug)]
+pub(crate) struct Map {
+    cells: Vec<Cell>,
+    /// Where each row is, in rows of `cells`.
+    rows: Vec<u16>,
+    columns: usize,
+}
+
+impl Map {
+    fn new(columns: i32, rows: i32, cell: Cell) -> Self {
+        Map {
+            cells: vec![cell; (columns * rows) as usize],
+            rows: (0..rows as u16).collect(),
+            columns: columns as usize,
+        }
+    }
+
+    /// Row `y`, from 1.
+    fn row(&self, y: i32) -> &[Cell] {
+        let start = usize::from(self.rows[(y - 1) as usize]) * self.columns;
+        &self.cells[start..start + self.columns]
+    }
+
+    fn row_mut(&mut self, y: i32) -> &mut [Cell] {
+        let start = usize::from(self.rows[(y - 1) as usize]) * self.columns;
+        &mut self.cells[start..start + self.columns]
+    }
+
+    fn fill(&mut self, cell: Cell) {
+        self.cells.fill(cell);
+    }
+
+    /// Scroll rows `top` to `down` (from 1) up one: the last becomes `cell`s.
+    /// With `down` above `top` (editing lines below the scrolling region),
+    /// nothing moves.
+    fn scroll_up(&mut self, top: i32, down: i32, cell: Cell) {
+        if top < down {
+            self.rows[top as usize - 1..down as usize].rotate_left(1);
+        }
+        self.row_mut(down).fill(cell);
+    }
+
+    /// The same down: the first becomes `cell`s.
+    fn scroll_down(&mut self, top: i32, down: i32, cell: Cell) {
+        if top < down {
+            self.rows[top as usize - 1..down as usize].rotate_right(1);
+        }
+        self.row_mut(top).fill(cell);
+    }
 }
 
 /// A saved cursor (DECSC): FabGL's `TerminalCursorState`.
@@ -238,7 +375,7 @@ struct SavedCursor {
 /// The other screen (`ESC[?47h`), while not shown.
 #[derive(Clone, Debug)]
 struct AltScreen {
-    map: Vec<Cell>,
+    map: Map,
     x: i32,
     y: i32,
     top: i32,
@@ -264,12 +401,33 @@ fn hex(v: i32) -> u8 {
     b"0123456789ABCDEF"[(v & 15) as usize]
 }
 
+/// Where parsing a sequence stopped for want of input: bytes that can neither
+/// complete it nor have any effect are only kept, not parsed. (It is parsed
+/// from its start each time, so long ones would take a time that grows with
+/// the square of their length.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    /// Any byte may matter.
+    Byte,
+    /// In a CSI's parameters: more of them don't.
+    Params,
+    /// In a number: more digits don't.
+    Digits,
+    /// In the name of an `ESC _ G` command: more letters don't, up to its
+    /// greatest length.
+    Name,
+    /// In data that ends when the sequence is this long, or with an end code.
+    Data(usize),
+}
+
 /// FabGL's sequences start `ESC _` and end with `$`.
 const EXT_START: u8 = b'_';
 const EXT_END: u8 = b'$';
 const EXT_REPLY: u8 = b'$';
 const EXT_USER: u8 = b'#';
 const EXT_MAX_SUBCMD: usize = 16;
+/// Where an `ESC _ G` command's name starts.
+const EXT_NAME_AT: usize = 3;
 const MAX_CSI_PARAMS: usize = 12;
 const MAX_DCS_CONTENT: usize = 12;
 /// Device attributes: a VT420 (FabGL's `TERMID`).
@@ -304,7 +462,7 @@ pub(crate) struct Terminal {
     max_columns: Option<i32>,
     max_rows: Option<i32>,
     pub font: TermFont,
-    pub map: Vec<Cell>,
+    pub map: Map,
     alt: Option<AltScreen>,
     alt_active: bool,
 
@@ -362,6 +520,11 @@ pub(crate) struct Terminal {
     // Input.
     /// The bytes of the sequence being read.
     input: Vec<u8>,
+    /// What the sequence needs before it is worth parsing again.
+    wait: Wait,
+    /// Parse them again for every byte, whatever `wait` says.
+    #[cfg(test)]
+    pub parse_every_byte: bool,
     pos: usize,
     /// FabGL's `m_extNextCode`: a byte read and put back.
     ext_next: Option<u8>,
@@ -400,7 +563,7 @@ impl Terminal {
             max_columns: None,
             max_rows: None,
             font: TermFont::preset(640, 480, 80, 25),
-            map: Vec::new(),
+            map: Map::new(0, 0, Cell(0)),
             alt: None,
             alt_active: false,
             cursor_x: 1,
@@ -445,6 +608,9 @@ impl Terminal {
             blinking_text_enabled: true,
             next_blink: Instant::now() + BLINK_PERIOD,
             input: Vec::new(),
+            wait: Wait::Byte,
+            #[cfg(test)]
+            parse_every_byte: false,
             pos: 0,
             ext_next: None,
             prev_cursor_enabled: false,
@@ -481,6 +647,8 @@ impl Terminal {
     pub(crate) fn write<H: TermHost>(&mut self, c: u8, host: &mut H) -> Option<TermEvent> {
         if self.term_info.is_none() || self.write_fabgl_seq {
             self.feed(c, host);
+        } else if self.conv.passes(c) {
+            self.feed(c, host);
         } else {
             let info = self.term_info.unwrap();
             for b in self.conv.translate(info, c, self.prev_cursor_enabled) {
@@ -516,16 +684,52 @@ impl Terminal {
             // The cursor and blinking text are off while an item is read.
             self.prev_cursor_enabled = self.enable_cursor(false, host);
             self.prev_blinking_text_enabled = self.enable_blinking_text(false);
+
+            // Most items are a character.
+            if !is_ctrl(c) {
+                self.print(c, host);
+                self.end_item(host);
+                return;
+            }
         }
 
         self.input.push(c);
-        self.pos = 0;
+        if !self.worth_parsing(c) {
+            return;
+        }
 
+        self.pos = 0;
+        self.wait = Wait::Byte;
         if self.consume_item(host).is_none() {
             return;
         }
 
         self.input.clear();
+        self.wait = Wait::Byte;
+        self.end_item(host);
+    }
+
+    /// Whether the input, which `c` has just joined, may be a whole sequence,
+    /// or `c` have an effect inside it.
+    fn worth_parsing(&self, c: u8) -> bool {
+        #[cfg(test)]
+        if self.parse_every_byte {
+            return true;
+        }
+
+        match self.wait {
+            Wait::Byte => true,
+            Wait::Params => !matches!(c, b'0'..=b'9' | b';' | b'?'),
+            Wait::Digits => !c.is_ascii_digit(),
+            Wait::Name => {
+                !c.is_ascii_alphabetic() || self.input.len() >= EXT_NAME_AT + EXT_MAX_SUBCMD - 1
+            }
+            Wait::Data(length) => c == EXT_END || self.input.len() >= length,
+        }
+    }
+
+    /// The item read has been dealt with.
+    fn end_item<H: TermHost>(&mut self, host: &mut H) {
         self.enable_blinking_text(self.prev_blinking_text_enabled);
         self.enable_cursor(self.prev_cursor_enabled, host);
 
@@ -536,6 +740,17 @@ impl Terminal {
         for b in std::mem::take(&mut self.inserted) {
             self.feed(b, host);
         }
+    }
+
+    /// A character that is not a control code.
+    fn print<H: TermHost>(&mut self, c: u8, host: &mut H) {
+        let c = if self.charsets[self.charset_index] == 0 || (!self.ansi_mode && self.vt52_graphics)
+        {
+            dec_graphics(c)
+        } else {
+            c
+        };
+        self.set_char(c, host);
     }
 
     /// The next byte of the item (FabGL's `getNextCode`); `None` if it has
@@ -558,18 +773,8 @@ impl Terminal {
         let c = self.next(false, host)?;
         if c == ESC {
             self.consume_esc(host)
-        } else if is_ctrl(c) {
-            self.exec_ctrl(c, host);
-            Some(())
         } else {
-            let c = if self.charsets[self.charset_index] == 0
-                || (!self.ansi_mode && self.vt52_graphics)
-            {
-                dec_graphics(c)
-            } else {
-                c
-            };
-            self.set_char(c, host);
+            self.exec_ctrl(c, host);
             Some(())
         }
     }
@@ -683,13 +888,19 @@ impl Terminal {
 
     /// CSI parameters and the character after them (FabGL's
     /// `consumeParamsAndGetCode`): up to 12, 0 when not given.
-    fn params<H: TermHost>(&mut self, host: &mut H) -> Option<(Vec<i32>, usize, bool, u8)> {
-        let mut params = vec![0i32; MAX_CSI_PARAMS];
+    fn params<H: TermHost>(
+        &mut self,
+        host: &mut H,
+    ) -> Option<([i32; MAX_CSI_PARAMS], usize, bool, u8)> {
+        let mut params = [0i32; MAX_CSI_PARAMS];
         let mut count = 1;
         let mut p = 0;
         let mut question = false;
         loop {
-            let c = self.next(true, host)?;
+            let Some(c) = self.next(true, host) else {
+                self.wait = Wait::Params;
+                return None;
+            };
             if c == b'?' {
                 question = true;
                 continue;
@@ -1110,7 +1321,10 @@ impl Terminal {
         let mut sign = 0;
         let mut val: i32 = 0;
         loop {
-            let c = self.ext_byte(host)?;
+            let Some(c) = self.ext_byte(host) else {
+                self.wait = Wait::Digits;
+                return None;
+            };
             if !c.is_ascii_digit() {
                 if sign == 0 {
                     match c {
@@ -1360,7 +1574,10 @@ impl Terminal {
         // extGetCmdParam: up to 15 letters.
         let mut cmd = Vec::new();
         while cmd.len() < EXT_MAX_SUBCMD - 1 {
-            let c = self.ext_byte(host)?;
+            let Some(c) = self.ext_byte(host) else {
+                self.wait = Wait::Name;
+                return None;
+            };
             if !c.is_ascii_alphabetic() {
                 self.ext_next = Some(c);
                 break;
@@ -1482,8 +1699,11 @@ impl Terminal {
                 // Two hex digits a byte (FabGL's hex2digit, for any
                 // character), until the end code; one more byte is read,
                 // for it.
+                let bytes = bytes.max(0) as usize;
+                self.wait = Wait::Data(self.pos.saturating_add((bytes + 1).saturating_mul(2)));
+
                 let mut data = Vec::new();
-                for _ in 0..bytes.max(0).saturating_add(1) {
+                for _ in 0..=bytes {
                     let hi = self.ext_byte(host)?;
                     if hi == EXT_END {
                         break;
@@ -1497,7 +1717,7 @@ impl Terminal {
                 }
 
                 if let Some(format) = format {
-                    data.resize(bytes.max(0) as usize, 0);
+                    data.resize(bytes, 0);
                     host.sprite(SpriteCmd::Define {
                         index,
                         width,
@@ -1716,7 +1936,7 @@ impl Terminal {
         self.tab_stops = vec![false; self.columns as usize];
         self.reset_tab_stops();
 
-        self.map = vec![self.blank_cell(); (self.columns * self.rows) as usize];
+        self.map = Map::new(self.columns, self.rows, self.blank_cell());
         self.alt = None;
         self.alt_active = false;
 
@@ -1725,12 +1945,7 @@ impl Terminal {
     }
 
     fn blank_cell(&self) -> Cell {
-        Cell {
-            ch: b' ',
-            fg: self.fg,
-            bg: self.bg,
-            opts: self.opts,
-        }
+        Cell::new(b' ', self.fg, self.bg, self.opts)
     }
 
     /// FabGL's `int_clear`: the whole screen in the background colour.
@@ -1761,7 +1976,7 @@ impl Terminal {
 
     fn next_tab_stop(&mut self) {
         let mut columns = self.columns;
-        if self.cell(1, self.cursor_y).opts.double_width != 0 {
+        if self.cell(1, self.cursor_y).double_width() != 0 {
             columns /= 2;
         }
 
@@ -1776,12 +1991,12 @@ impl Terminal {
         self.set_cursor_pos(x, self.cursor_y);
     }
 
-    fn index(&self, x: i32, y: i32) -> usize {
-        ((y - 1) * self.columns + (x - 1)) as usize
+    pub(crate) fn cell(&self, x: i32, y: i32) -> Cell {
+        self.map.row(y)[(x - 1) as usize]
     }
 
-    pub(crate) fn cell(&self, x: i32, y: i32) -> Cell {
-        self.map[self.index(x, y)]
+    fn set_cell(&mut self, x: i32, y: i32, cell: Cell) {
+        self.map.row_mut(y)[(x - 1) as usize] = cell;
     }
 
     fn set_cursor_pos(&mut self, x: i32, y: i32) {
@@ -1792,7 +2007,14 @@ impl Terminal {
 
     fn absolute_row(&self, y: i32) -> i32 {
         if self.origin_mode {
-            (y + self.scroll_top - 1).clamp(self.scroll_top, self.scroll_down)
+            // Not `clamp`, which would panic: the top may be below the
+            // bottom.
+            let y = y + self.scroll_top - 1;
+            if y < self.scroll_top {
+                self.scroll_top
+            } else {
+                y.min(self.scroll_down)
+            }
         } else {
             y
         }
@@ -1883,9 +2105,9 @@ impl Terminal {
 
         self.alt_active = on;
         let blank = self.blank_cell();
-        let rows = self.rows;
+        let (columns, rows) = (self.columns, self.rows);
         let alt = self.alt.get_or_insert_with(|| AltScreen {
-            map: vec![blank; blank_len(self.columns, rows)],
+            map: Map::new(columns, rows, blank),
             x: 1,
             y: 1,
             top: 1,
@@ -1906,9 +2128,8 @@ impl Terminal {
     }
 
     fn set_line_double_width<H: TermHost>(&mut self, row: i32, value: u8, host: &mut H) {
-        for x in 1..=self.columns {
-            let i = self.index(x, row);
-            self.map[i].opts.double_width = value;
+        for cell in self.map.row_mut(row) {
+            *cell = cell.with_double_width(value);
         }
 
         self.refresh(1, row, self.columns, row, host);
@@ -1916,7 +2137,7 @@ impl Terminal {
 
     fn char_width_at(&self, row: i32) -> i32 {
         let w = i32::from(self.font.width);
-        if self.cell(1, row).opts.double_width != 0 {
+        if self.cell(1, row).double_width() != 0 {
             w * 2
         } else {
             w
@@ -1924,7 +2145,7 @@ impl Terminal {
     }
 
     fn columns_at(&self, row: i32) -> i32 {
-        if self.cell(1, row).opts.double_width != 0 {
+        if self.cell(1, row).double_width() != 0 {
             self.columns / 2
         } else {
             self.columns
@@ -1950,17 +2171,10 @@ impl Terminal {
             self.insert_at(self.cursor_x, self.cursor_y, 1, host);
         }
 
-        let i = self.index(self.cursor_x, self.cursor_y);
         let mut opts = self.opts;
-        opts.double_width = self.map[i].opts.double_width;
-
-        let cell = Cell {
-            ch: c,
-            fg: self.fg,
-            bg: self.bg,
-            opts,
-        };
-        self.map[i] = cell;
+        opts.double_width = self.cell(self.cursor_x, self.cursor_y).double_width();
+        let cell = Cell::new(c, self.fg, self.bg, opts);
+        self.set_cell(self.cursor_x, self.cursor_y, cell);
 
         // FabGL sets the canvas's options only if the line's double width
         // makes them differ from the current ones, and draws with whatever
@@ -2009,9 +2223,9 @@ impl Terminal {
         // then back to the terminal's.
         self.canvas_region_screen = false;
 
-        let start = self.index(1, row);
         let cols = self.columns as usize;
-        let row_cells = &mut self.map[start..start + cols];
+        let blank = self.blank_cell();
+        let row_cells = self.map.row_mut(row);
         let (column, count) = (column.max(1) as usize, count.max(0) as usize);
         let mut i = cols as isize - 1;
         while i >= (column + count) as isize - 1 {
@@ -2019,15 +2233,7 @@ impl Terminal {
             i -= 1;
         }
 
-        let mut opts = self.opts;
-        opts.double_width = row_cells[0].opts.double_width;
-        let blank = Cell {
-            ch: b' ',
-            fg: self.fg,
-            bg: self.bg,
-            opts,
-        };
-
+        let blank = blank.with_double_width(row_cells[0].double_width());
         // FabGL writes on past the end of the row, into the next.
         for c in row_cells.iter_mut().skip(column - 1).take(count) {
             *c = blank;
@@ -2053,24 +2259,16 @@ impl Terminal {
         // then back to the terminal's.
         self.canvas_region_screen = false;
 
-        let start = self.index(1, row);
         let cols = self.columns as usize;
-        let row_cells = &mut self.map[start..start + cols];
+        let blank = self.blank_cell();
+        let row_cells = self.map.row_mut(row);
         let (column, count) = (column as usize, count.max(0) as usize);
         let to_move = cols.saturating_sub(column + count - 1);
         for i in 0..to_move {
             row_cells[column - 1 + i] = row_cells[column - 1 + i + count];
         }
 
-        let mut opts = self.opts;
-        opts.double_width = row_cells[0].opts.double_width;
-        let blank = Cell {
-            ch: b' ',
-            fg: self.fg,
-            bg: self.bg,
-            opts,
-        };
-
+        let blank = blank.with_double_width(row_cells[0].double_width());
         for c in row_cells.iter_mut().skip(cols - count) {
             *c = blank;
         }
@@ -2087,12 +2285,8 @@ impl Terminal {
 
         // FabGL starts from an empty map item: character 0 in black on
         // black.
-        let mut last_col_item = Cell {
-            ch: 0,
-            fg: colours::BLACK,
-            bg: colours::BLACK,
-            opts: GlyphOptions::default(),
-        };
+        let mut last_col_item =
+            Cell::new(0, colours::BLACK, colours::BLACK, GlyphOptions::default());
 
         while to_move > 0 {
             if row > self.rows {
@@ -2102,8 +2296,7 @@ impl Terminal {
             let last = self.cell(self.columns, row);
             self.insert_at(col, row, 1, host);
             if row > self.cursor_y {
-                let i = self.index(1, row);
-                self.map[i] = last_col_item;
+                self.set_cell(1, row, last_col_item);
                 self.refresh(1, row, 1, row, host);
             }
 
@@ -2141,8 +2334,7 @@ impl Terminal {
             if to_move > 0 && row < self.rows {
                 // The first character of the next row comes up.
                 let next = self.cell(1, row + 1);
-                let i = self.index(self.columns, row);
-                self.map[i] = next;
+                self.set_cell(self.columns, row, next);
                 self.refresh(self.columns, row, self.columns, row, host);
             }
 
@@ -2177,28 +2369,24 @@ impl Terminal {
             self.fill(x1 * cw, y1 * fh, (x2 + 1) * cw - 1, (y2 + 1) * fh - 1, host);
         }
 
+        let opts = GlyphOptions {
+            fill_background: true,
+            ..GlyphOptions::default()
+        };
+        let blank = Cell::new(c, self.fg, self.bg, opts);
+
         for y in y1..=y2 {
-            for x in x1..=x2 {
-                let i = (y * self.columns + x) as usize;
-                if selective && self.map[i].opts.protected {
-                    continue;
-                }
+            let cells = &mut self.map.row_mut(y + 1)[x1 as usize..=x2.max(x1 - 1) as usize];
+            if !selective && !keep_double {
+                cells.fill(blank);
+                continue;
+            }
 
-                let double_width = if keep_double {
-                    self.map[i].opts.double_width
+            for cell in cells.iter_mut().filter(|c| !selective || !c.protected()) {
+                *cell = if keep_double {
+                    blank.with_double_width(cell.double_width())
                 } else {
-                    0
-                };
-
-                self.map[i] = Cell {
-                    ch: c,
-                    fg: self.fg,
-                    bg: self.bg,
-                    opts: GlyphOptions {
-                        fill_background: true,
-                        double_width,
-                        ..GlyphOptions::default()
-                    },
+                    blank
                 };
             }
         }
@@ -2206,10 +2394,6 @@ impl Terminal {
         if c != b' ' || selective {
             self.refresh(x1 + 1, y1 + 1, x2 + 1, y2 + 1, host);
         }
-    }
-
-    fn blank_line(&self) -> Cell {
-        self.blank_cell()
     }
 
     fn scroll_up<H: TermHost>(&mut self, host: &mut H) {
@@ -2223,13 +2407,8 @@ impl Terminal {
         let fh = i32::from(self.font.height);
         self.vscroll(-fh, host);
 
-        let cols = self.columns as usize;
-        let top = self.index(1, self.scroll_top);
-        let down = self.index(1, self.scroll_down);
-        self.map.copy_within(top + cols..down + cols, top);
-
-        let blank = self.blank_line();
-        self.map[down..down + cols].fill(blank);
+        let blank = self.blank_cell();
+        self.map.scroll_up(self.scroll_top, self.scroll_down, blank);
 
         self.scroll_down = saved_down;
     }
@@ -2238,13 +2417,9 @@ impl Terminal {
         let fh = i32::from(self.font.height);
         self.vscroll(fh, host);
 
-        let cols = self.columns as usize;
-        let top = self.index(1, self.scroll_top);
-        let down = self.index(1, self.scroll_down);
-        self.map.copy_within(top..down, top + cols);
-
-        let blank = self.blank_line();
-        self.map[top..top + cols].fill(blank);
+        let blank = self.blank_cell();
+        self.map
+            .scroll_down(self.scroll_top, self.scroll_down, blank);
     }
 
     fn scroll_up_at<H: TermHost>(&mut self, row: i32, host: &mut H) {
@@ -2264,12 +2439,24 @@ impl Terminal {
     // ------------------------------------------------------------------
     // Cursor and blinking.
 
-    /// FabGL's `int_enableCursor`: the previous setting.
+    /// FabGL's `int_enableCursor`: the previous setting. As there, the
+    /// cursor is not drawn while more input is waiting, which would only take
+    /// it off again: it comes back after the last of it, or when it next
+    /// blinks.
     fn enable_cursor<H: TermHost>(&mut self, on: bool, host: &mut H) -> bool {
         let prev = self.cursor_enabled;
         if self.cursor_enabled != on {
             self.cursor_enabled = on;
-            if on || self.cursor_drawn {
+            let draw = if on {
+                // Nothing waiting is read while suspended or delayed.
+                !host.input_waiting()
+                    || self.event == Some(TermEvent::Suspend)
+                    || self.delay_until.is_some()
+            } else {
+                self.cursor_drawn
+            };
+
+            if draw {
                 self.blink_cursor(host);
             }
         }
@@ -2304,9 +2491,10 @@ impl Terminal {
         let mut any = false;
         for y in 1..=self.rows {
             for x in 1..=self.columns {
-                let i = self.index(x, y);
-                if self.map[i].opts.blink {
-                    self.map[i].opts.blank = !self.blinking_text_visible;
+                let cell = self.cell(x, y);
+                if cell.blink() {
+                    let cell = cell.with(Cell::BLANK, !self.blinking_text_visible);
+                    self.set_cell(x, y, cell);
                     self.refresh(x, y, x, y, host);
                     any = true;
                 }
@@ -2406,18 +2594,9 @@ impl Terminal {
         let pen = host.pixel(c.pen);
         let brush = host.pixel(c.brush);
 
-        let mut row = vec![0u8; (x2 - x1 + 1).max(0) as usize];
-        for y in y1..=y2 {
-            host.read_span(x1 as u16, y as u16, &mut row);
-            for p in row.iter_mut() {
-                if *p == pen {
-                    *p = brush;
-                } else if *p == brush {
-                    *p = pen;
-                }
-            }
-
-            host.write_span(x1 as u16, y as u16, &row);
+        if x2 >= x1 && y2 >= y1 {
+            let (w, h) = ((x2 - x1 + 1) as u16, (y2 - y1 + 1) as u16);
+            host.swap_pixels(x1 as u16, y1 as u16, w, h, pen, brush);
         }
     }
 
@@ -2582,13 +2761,102 @@ pub(crate) struct GlyphDraw {
     pub clip: (i32, i32, i32, i32),
 }
 
+/// A glyph as [`TermHost::paint_cell`] paints it: at most 8 pixels wide.
+pub(crate) struct CellPaint<'a> {
+    pub x: u16,
+    pub y: u16,
+    pub width: u8,
+    /// Its rows, the leftmost pixel in the highest bit, and none set past its
+    /// width.
+    pub rows: &'a [u8],
+    /// The pixel values of its set pixels, of the others (left as they are if
+    /// `None`), and of each just right of a set one, in bold.
+    pub pen: u8,
+    pub brush: Option<u8>,
+    pub bold: Option<u8>,
+}
+
+/// The tallest glyph [`paint_glyph`] takes: more than FabGL's fonts.
+const MAX_PAINTED_ROWS: usize = 24;
+
+/// Draw a glyph as [`draw_glyph`], but through [`TermHost::paint_cell`];
+/// `false`, drawing nothing, if it can't be: if it is wide, tall, italic, in
+/// double width, or not all inside the clipping rectangle.
+fn paint_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: &impl Fn(usize) -> u8) -> bool {
+    let o = g.opts;
+    let (clip_x1, clip_y1, clip_x2, clip_y2) = g.clip;
+    let height = usize::from(g.height);
+
+    if !(1..=8).contains(&g.width)
+        || height > MAX_PAINTED_ROWS
+        || o.italic
+        || o.double_width != 0
+        || o.blank && !o.fill_background
+        || g.x < clip_x1
+        || g.y < clip_y1
+        || g.x + i32::from(g.width) - 1 > clip_x2
+        || g.y + i32::from(g.height) - 1 > clip_y2
+    {
+        return false;
+    }
+
+    let all = !0 << (8 - g.width);
+    let mut rows = [0; MAX_PAINTED_ROWS];
+    let rows = &mut rows[..height];
+
+    if !o.blank {
+        for (i, row) in rows.iter_mut().enumerate() {
+            *row = byte(i) & all;
+        }
+
+        if o.underline
+            && let Some(row) = rows.last_mut()
+        {
+            *row = all;
+        }
+    }
+
+    let (pen, brush) = g.colours();
+    let cell = CellPaint {
+        x: g.x as u16,
+        y: g.y as u16,
+        width: g.width,
+        rows,
+        pen: host.pixel(pen),
+        brush: o.fill_background.then(|| host.pixel(brush)),
+        bold: o.bold.then(|| host.pixel(bold_colour(pen))),
+    };
+    host.paint_cell(&cell)
+}
+
+impl GlyphDraw {
+    /// The colours of its set pixels and of the others.
+    fn colours(&self) -> (Rgb, Rgb) {
+        let (mut pen, mut brush) = (self.pen, self.brush);
+        if self.opts.invert ^ self.swap {
+            std::mem::swap(&mut pen, &mut brush);
+        }
+
+        if self.opts.reduce_luminosity {
+            pen = pen.map(|c| c.min(128));
+        }
+
+        (pen, brush)
+    }
+}
+
+/// The colour bold text's extra pixels are in.
+fn bold_colour(pen: Rgb) -> Rgb {
+    pen.map(|c| c / 2 + 1)
+}
+
 /// FabGL's `genericDrawGlyph_full` (which gives the same pixels as its
 /// `_light` version, where that is used). `byte(i)` is byte `i` of the
 /// glyph's data: rows of `(width + 7) / 8` bytes.
 pub(crate) fn draw_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: impl Fn(usize) -> u8) {
     let (x, y) = (g.x, g.y);
     let (clip_x1, clip_y1, clip_x2, clip_y2) = g.clip;
-    if x > clip_x2 || y > clip_y2 {
+    if x > clip_x2 || y > clip_y2 || paint_glyph(host, g, &byte) {
         return;
     }
 
@@ -2617,20 +2885,10 @@ pub(crate) fn draw_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: impl Fn
     }
     let y_count = height.min(clip_y2 + 1 - y);
 
-    let (mut pen, mut brush) = (g.pen, g.brush);
-    if o.invert ^ g.swap {
-        std::mem::swap(&mut pen, &mut brush);
-    }
-
-    if o.reduce_luminosity {
-        for c in &mut pen {
-            *c = (*c).min(128);
-        }
-    }
-
+    let (pen, brush) = g.colours();
     let pen_p = host.pixel(pen);
     let brush_p = host.pixel(brush);
-    let bold_p = host.pixel([pen[0] / 2 + 1, pen[1] / 2 + 1, pen[2] / 2 + 1]);
+    let bold_p = host.pixel(bold_colour(pen));
 
     // The span of the row drawn: up to two pixels' skew and double width.
     let span_w = ((width * if o.double_width != 0 { 2 } else { 1 }) + skew)
@@ -2721,10 +2979,5 @@ pub(crate) fn draw_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: impl Fn
         }
     }
 }
-
-fn blank_len(columns: i32, rows: i32) -> usize {
-    (columns * rows) as usize
-}
-
 #[cfg(test)]
 mod tests;

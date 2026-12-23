@@ -1,6 +1,7 @@
 ; Shared by vdpbench.asm and termbench.asm: arithmetic, scores and the
 ; report. The including program defines the tests table, its texts
-; (txt_header, txt_rule, txt_mode_score, txt_overall) and the variables.
+; (txt_header, txt_rule, txt_mode_score, txt_overall), the results file's name
+; and messages (fname, msg_saved, msg_save_failed), print_z and the variables.
 
 ; 32-bit arithmetic: values in A:HL (A the top byte)
 
@@ -394,3 +395,25 @@ print_report:
 	rst.lil $10
 	inc hl
 	jr @l
+
+; Write the report to the file fname, and say whether that worked.
+save_report:
+	ld hl,fname
+	ld a,mos_del
+	rst.lil $08			; fails harmlessly if it is not there
+	ld hl,(out_end)
+	ld de,outbuf
+	or a
+	sbc hl,de
+	push hl
+	pop bc
+	ld hl,fname
+	ld de,outbuf
+	ld a,mos_save
+	rst.lil $08
+	or a
+	ld hl,msg_saved
+	jr z,@ok
+	ld hl,msg_save_failed
+@ok:
+	jp print_z

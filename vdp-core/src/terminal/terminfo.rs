@@ -691,11 +691,16 @@ pub(crate) struct Converter {
 }
 
 impl Converter {
+    /// Whether byte `c` is just a character, not (part of) a sequence.
+    pub(crate) fn passes(&self, c: u8) -> bool {
+        self.matched.is_empty() && c >= 32 && c != 0x7F && c != b'~'
+    }
+
     /// Take byte `c` from the eZ80: what goes on to the terminal (nothing
     /// while a sequence may be matching). `cursor_on` is the cursor's
     /// setting, for `ToggleCursorOnOff`.
     pub(crate) fn translate(&mut self, info: &TermInfo, c: u8, cursor_on: bool) -> Vec<u8> {
-        if self.matched.is_empty() && c >= 32 && c != 0x7F && c != b'~' {
+        if self.passes(c) {
             return vec![c];
         }
 

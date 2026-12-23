@@ -1259,6 +1259,8 @@ pub(crate) mod tests {
         buffers: Vec<Framebuffer>,
         /// Offer no packed rows ([`Hal::video_packed_row`]), only spans.
         pub(crate) spans_only: bool,
+        /// Whether `serial_take` gives the bytes in `vdp_rx`.
+        pub(crate) buffered: bool,
         /// The buffer drawn into; the other one (if any) is shown.
         drawing: usize,
         /// Calls to `video_move_rows`.
@@ -1465,6 +1467,18 @@ pub(crate) mod tests {
         fn read_input(&mut self, timeout: Duration) -> Option<Input> {
             self.read_user_input(timeout)
                 .or_else(|| self.vdp_rx.pop_front().map(Input::Serial))
+        }
+
+        fn serial_ready(&self) -> bool {
+            self.buffered && !self.vdp_rx.is_empty()
+        }
+
+        fn serial_take<const N: usize>(&mut self) -> Option<[u8; N]> {
+            if !self.buffered || self.vdp_rx.len() < N {
+                return None;
+            }
+
+            Some(std::array::from_fn(|_| self.vdp_rx.pop_front().unwrap()))
         }
 
         fn vdp_serial_read_ready(&mut self, buf: &mut [u8]) -> usize {
@@ -4024,7 +4038,7 @@ pub(crate) mod tests {
     }
 
     fn term_char(vdp: &RustyVdp<TestHal>, x: i32, y: i32) -> u8 {
-        vdp.terminal.as_ref().unwrap().cell(x, y).ch
+        vdp.terminal.as_ref().unwrap().cell(x, y).ch()
     }
 
     #[test]
@@ -4053,6 +4067,185 @@ pub(crate) mod tests {
         vdp.hal().vdp_rx.extend(b"hi");
         process_all(&mut vdp, 1000);
         assert_eq!(text(&mut vdp)[0], "hi");
+    }
+
+    /// Terminal mode in `mode`, with the cursor off.
+    fn terminal_in_mode(mode: u8) -> RustyVdp<TestHal> {
+        let mut vdp = booted_vdp(&[22, mode, 23, 0, 0xFF]);
+        process_all(&mut vdp, 100);
+        vdp.hal().vdp_rx.extend(b"\x1b[?25l");
+        process_all(&mut vdp, 100);
+        vdp
+    }
+
+    #[test]
+    fn terminal_text_is_the_same_painted_and_in_spans() {
+        // Mode 0's font is 8x19, mode 3's 8x8, and modes 8 and 11's 4x6.
+        for mode in [0, 1, 3, 8, 11] {
+            let mut painted = terminal_in_mode(mode);
+            let mut spans = terminal_in_mode(mode);
+            spans.hal().spans_only = true;
+
+            let mut check = |bytes: &[u8]| {
+                for vdp in [&mut painted, &mut spans] {
+                    vdp.hal().vdp_rx.extend(bytes);
+                    process_all(vdp, 10_000);
+                }
+
+                let same = painted.hal().framebuffer() == spans.hal().framebuffer();
+                assert!(same, "mode {mode}, {}", bytes.escape_ascii());
+            };
+
+            // Every mix of bold, faint, italic, underline, inverse and hidden.
+            for styles in 0..64u32 {
+                let on = [1, 2, 3, 4, 7, 8];
+                let sgr: String = (0..6)
+                    .filter(|i| styles >> i & 1 != 0)
+                    .map(|i| format!(";{}", on[i]))
+                    .collect();
+                check(format!("\x1b[0;33;44{sgr}mAg#").as_bytes());
+            }
+
+            check(b"\x1b[m\x1b[1;75HThe last columns\x1b[99;78Hlast row");
+            check(b"\x1b[5h\x1b[?5hreverse\x1b[1mbold\x1b[?5l\x1b[m");
+            check(b"\x1b[3;3H\x1b[?25h\x1b[3 qcursor\x1b[5 q\x1b[?25l");
+
+            // No background, after CLEAR.
+            check(b"\x1b_GBRUSH0;0;255$\x1b_GFILLRECT0;0;90;90$\x1b_GCLEAR$");
+            check(b"\x1b_GBRUSH255;0;0$\x1b_GFILLRECT0;0;90;90$\x1b[Hclear");
+        }
+    }
+
+    /// `n` bytes or more of terminal sequences, some cut short, and noise.
+    fn terminal_noise(seed: u32, n: usize) -> Vec<u8> {
+        const ITEMS: [&[u8]; 58] = [
+            b"The quick brown fox",
+            b"\r\n",
+            b"\n\n\n",
+            b"\t\x08\x08",
+            b"\x1b[31;42m",
+            b"\x1b[1;4;95m",
+            b"\x1b[0m",
+            b"\x1b[38;5;200;48;2;10;200;90m",
+            b"\x1b[5;10H",
+            b"\x1b[99;99H",
+            b"\x1b[H",
+            b"\x1b[3A",
+            b"\x1b[2\x08;5H",
+            b"\x1b[4@",
+            b"\x1b[3P",
+            b"\x1b[2L",
+            b"\x1b[2M",
+            b"\x1b[5;12r",
+            b"\x1b[12;5r",
+            b"\x1b[r",
+            b"\x1bM",
+            b"\x1bD",
+            b"\x1b[2S",
+            b"\x1b[3T",
+            b"\x1b[J",
+            b"\x1b[1K",
+            b"\x1b[?K",
+            b"\x1b[1\"q",
+            b"\x1b[0\"q",
+            b"\x1b[?6h",
+            b"\x1b[?6l",
+            b"\x1b[?1049h",
+            b"\x1b[?1049l",
+            b"\x1b[?5h",
+            b"\x1b[?5l",
+            b"\x1b[4h",
+            b"\x1b[4l",
+            b"\x1b#3",
+            b"\x1b#6",
+            b"\x1b#5",
+            b"\x1b#8",
+            b"\x1b7",
+            b"\x1b8",
+            b"\x1b(0qqq\x1b(B",
+            b"\x1b[6n",
+            b"\x1b[4 q",
+            b"\x1b[?2l\x1bY((\x1b<",
+            b"\x1b_k\x01$",
+            b"\x1b=((\x1bG4",
+            b"\x1b_k\x00$",
+            b"\x1b_e\x90\x00$",
+            b"\x1b_f\x90\x00$",
+            b"\x1b_F12;3$",
+            b"\x1b_GPEN255;0;128$",
+            b"\x1b_GLINE10;20;100;90$",
+            b"\x1b_GFILLRECT15;5;60;200$",
+            b"\x1b_GSCROLL-3;5$",
+            b"\x1b_GSPRITEDEF0;4;4;8;00FF00FF11223344$",
+        ];
+
+        let mut state = seed;
+        let mut random = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as usize % n
+        };
+
+        let mut out = Vec::new();
+        while out.len() < n {
+            let item = ITEMS[random(ITEMS.len())];
+            match random(12) {
+                0 => out.extend(&item[..random(item.len())]),
+                1 => out.push(random(256) as u8),
+                _ => out.extend(item),
+            }
+        }
+
+        out
+    }
+
+    /// The screen and characters, once the cursor is off and all sequences
+    /// done.
+    fn terminal_state(vdp: &mut RustyVdp<TestHal>) -> (Vec<Rgb222>, Vec<u8>, String) {
+        vdp.hal()
+            .vdp_rx
+            .extend(b"$$\x1b\\\x1b_k\x00$\x1b<\x1b[?25l");
+        process_all(vdp, 1_000_000);
+
+        let sent = std::mem::take(&mut vdp.hal().vdp_tx);
+        let t = vdp.terminal.as_ref().unwrap();
+        let map = (1..=t.rows)
+            .flat_map(|y| (1..=t.columns).map(move |x| (x, y)))
+            .map(|(x, y)| format!("{:?}", t.cell(x, y)))
+            .collect();
+        (vdp.hal().framebuffer(), sent, map)
+    }
+
+    #[test]
+    fn terminal_takes_buffered_input_as_it_does_bytes() {
+        for seed in 1..=60 {
+            let noise = terminal_noise(seed, 1500);
+            let mode = [0, 3, 8, 11][seed as usize % 4];
+
+            let results = [(true, false), (false, false), (false, true)].map(
+                |(buffered, parse_every_byte)| {
+                    let mut vdp = terminal_in_mode(mode);
+                    vdp.hal().vdp_tx.clear();
+                    vdp.hal().buffered = buffered;
+                    vdp.terminal.as_mut().unwrap().parse_every_byte = parse_every_byte;
+
+                    vdp.hal().vdp_rx.extend(&noise);
+                    process_all(&mut vdp, 1_000_000);
+                    terminal_state(&mut vdp)
+                },
+            );
+
+            let [buffered, bytes, all_parsed] = &results;
+            for (what, a, b) in [
+                ("buffered", buffered, bytes),
+                ("parsing", bytes, all_parsed),
+            ] {
+                assert!(a.0 == b.0, "seed {seed}, {what}: the screen");
+                assert_eq!(a.1, b.1, "seed {seed}, {what}: what was sent");
+                assert!(a.2 == b.2, "seed {seed}, {what}: the characters");
+            }
+        }
     }
 
     #[test]

@@ -82,6 +82,25 @@ Done so far, in order of effect:
   keyboard or mouse, and the arguments of VDU 18, 25 and 31 are taken all
   at once if they have arrived (`take_args`).
 - **Scrolling:** full-width scrolls rotate the row pointers.
+- **Terminal mode** (`vdp-core/src/terminal/`, `vdu_terminal.rs`).
+  termbench's overall score is **1446.5**
+  (`agon-tools/termbench_results_rusty_rev10.txt`), from 266.3 in rev8
+  (`agon-tools/termbench_results_rusty_rev8.txt`). Short sequences now
+  nearly fill the serial link (115,200 bytes a second); plain text uses 60
+  to 70% of it, and double width lines 17%.
+  - The cursor is not drawn while more input is waiting, as in FabGL: it
+    was taken off and put back for every character.
+  - Glyphs up to 8 pixels wide are painted as packed words
+    (`TermHost::paint_cell`). Italic, double width and clipped ones still
+    go through spans.
+  - A character on the map is 32 bits, not 17 bytes, and scrolling rotates
+    the map's rows.
+  - A sequence is parsed from its start each time it may be complete, but
+    no longer for bytes that can't matter yet (`Wait`).
+  - Bytes that have already arrived are taken together, hiding sprites and
+    reading the clock once for them all.
+  - Reverse video and the cursor swap pixels a word at a time
+    (`packed::swap`).
 
 ## Measuring
 

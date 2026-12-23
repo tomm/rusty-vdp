@@ -175,7 +175,7 @@ fn write(t: &mut Terminal, h: &mut Host, s: &[u8]) -> Vec<TermEvent> {
 /// Row `y` (1-based) of the map, trailing spaces trimmed.
 fn line(t: &Terminal, y: i32) -> String {
     let s: String = (1..=t.columns)
-        .map(|x| char::from(t.cell(x, y).ch))
+        .map(|x| char::from(t.cell(x, y).ch()))
         .collect();
     s.trim_end().to_string()
 }
@@ -417,7 +417,7 @@ fn dec_graphics_and_charsets() {
     let (mut t, mut h) = term();
     write(&mut t, &mut h, b"\x1b(0lqk\x1b(Bq\x0eq\x1b)0\x0eq\x0fq");
     assert_eq!(
-        (1..=7).map(|x| t.cell(x, 1).ch).collect::<Vec<_>>(),
+        (1..=7).map(|x| t.cell(x, 1).ch()).collect::<Vec<_>>(),
         [218, 196, 191, b'q', b'q', 196, b'q']
     );
 }
@@ -457,7 +457,7 @@ fn origin_mode() {
 fn vt52_mode() {
     let (mut t, mut h) = term();
     write(&mut t, &mut h, b"\x1b[?2l\x1bY%(x\x1bA\x1bZ");
-    assert_eq!(t.cell(9, 6).ch, b'x');
+    assert_eq!(t.cell(9, 6).ch(), b'x');
     assert_eq!(pos(&t), (10, 5));
     assert_eq!(h.sent, b"\x1b/Z");
 
@@ -527,7 +527,7 @@ fn fabgl_sequences() {
     write(&mut t, &mut h, b"\x1b_F12;4$");
     assert_eq!(pos(&t), (12, 4));
     write(&mut t, &mut h, b"\x1b_iZ$");
-    assert_eq!(t.cell(12, 4).ch, b'Z');
+    assert_eq!(t.cell(12, 4).ch(), b'Z');
     assert_eq!(h.sent, b"$\x00");
     h.sent.clear();
 
@@ -558,7 +558,7 @@ fn fabgl_sequences() {
 
     // Left out ones are read to their end.
     write(&mut t, &mut h, b"\x1b_GPEN 1;2;3$\x1b[1;1Hq");
-    assert_eq!(t.cell(1, 1).ch, b'q');
+    assert_eq!(t.cell(1, 1).ch(), b'q');
 
     write(&mut t, &mut h, b"\x1b_B$");
     assert_eq!(line(&t, 4), "");
@@ -575,8 +575,8 @@ fn emulated_adm3a() {
     assert_eq!(line(&t, 1), "");
 
     write(&mut t, &mut h, b"\x1b=%(x\x08\x08y");
-    assert_eq!(t.cell(9, 6).ch, b'x');
-    assert_eq!(t.cell(8, 6).ch, b'y');
+    assert_eq!(t.cell(9, 6).ch(), b'x');
+    assert_eq!(t.cell(8, 6).ch(), b'y');
 
     // Keys: WordStar.
     t.key(&key(vk::UP, 0), &mut h);
@@ -588,14 +588,14 @@ fn emulated_vt52_sets_vt52_mode() {
     let (mut t, mut h) = term();
     write(&mut t, &mut h, b"\x1b_k\x06$\x1bY%(x");
     assert!(!t.ansi_mode);
-    assert_eq!(t.cell(9, 6).ch, b'x');
+    assert_eq!(t.cell(9, 6).ch(), b'x');
 }
 
 #[test]
 fn double_width_lines() {
     let (mut t, mut h) = term();
     write(&mut t, &mut h, b"\x1b#6ab\x1b[?25l");
-    assert_eq!(t.cell(1, 1).opts.double_width, 1);
+    assert_eq!(t.cell(1, 1).double_width(), 1);
 
     // The second character is at 16 pixels.
     let lit = |h: &Host, x0: i32| (0..19).any(|y| (x0..x0 + 16).any(|x| h.at(x, y) != 0));
@@ -634,9 +634,9 @@ fn blinking_text() {
     // As FabGL: shown on the first tick, hidden on the second; but only in
     // the map, as agon-vdp never draws it again (PLATFORM-VDP-BUGS.md).
     let next = t.tick(t.next_blink, &mut h);
-    assert!(!t.cell(1, 1).opts.blank);
+    assert!(!t.cell(1, 1).blank());
     t.tick(next, &mut h);
-    assert!(t.cell(1, 1).opts.blank);
+    assert!(t.cell(1, 1).blank());
     assert!(lit(&h));
 }
 
@@ -644,7 +644,7 @@ fn blinking_text() {
 fn redraws_from_the_map_draw_nothing() {
     let (mut t, mut h) = term();
     write(&mut t, &mut h, b"\x1b[?25lAB\x1b#8");
-    assert_eq!(t.cell(5, 5).ch, b'E');
+    assert_eq!(t.cell(5, 5).ch(), b'E');
 
     let lit =
         |h: &Host, x0: i32, y0: i32| (y0..y0 + 19).any(|y| (x0..x0 + 8).any(|x| h.at(x, y) != 0));
@@ -869,4 +869,21 @@ fn fabgl_sound_gpio_adc_and_mouse() {
         ]
     );
     assert_eq!(h.sent, b"$1$0$0A0$FFF$13F;0EF;F;5");
+}
+
+#[test]
+fn inserting_lines_below_the_scrolling_region() {
+    let (mut t, mut h) = term();
+    write(&mut t, &mut h, b"\x1b[1;10r\x1b[20;1Hx\x1b[L\x1b[M");
+    assert_eq!(pos(&t), (2, 20));
+
+    write(&mut t, &mut h, b"\x1b[20;10r\x1b[10;1H\n\x1b[20;1H\x1bM");
+    write(&mut t, &mut h, b"\x1b[11;10r\x1b[10;1H\n\x1b[11;1H\x1bM");
+}
+
+#[test]
+fn origin_mode_in_a_scrolling_region_upside_down() {
+    let (mut t, mut h) = term();
+    write(&mut t, &mut h, b"\x1b[12;5r\x1b[?6h\x1b[3;4Hx");
+    assert_eq!(pos(&t), (5, 5));
 }
