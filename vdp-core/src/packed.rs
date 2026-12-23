@@ -735,6 +735,128 @@ pub fn paint_glyph(
     }
 }
 
+/// The colours of [`paint_text`], as words of pixels: of glyphs' set pixels,
+/// of the others, and of those just right of a set one, in bold.
+#[derive(Clone, Copy, Debug)]
+pub struct TextColours {
+    pub pen: u32,
+    pub brush: u32,
+    pub bold: Option<u32>,
+}
+
+/// Paint the cells of a line of text from `(x, y)`, all of it on the screen:
+/// `width` (4 to 8) by `height` pixels each. `glyph` gives each character's
+/// pixels in each of the rows, the leftmost in the highest bit and none past
+/// `width`.
+///
+/// A row at a time and in whole words, for which the screen need not be read.
+pub fn paint_text(
+    rows: &mut impl Rows,
+    shift: u32,
+    at: (usize, usize),
+    size: (usize, usize),
+    text: &[u8],
+    glyph: impl Fn(u8, usize) -> u8,
+    colours: TextColours,
+) {
+    let TextColours { pen, brush, bold } = colours;
+    let flip = pen ^ brush;
+    let plain = |bits: u32| brush ^ bits & flip;
+
+    match bold {
+        None => paint_text_rows::<false>(rows, shift, at, size, text, glyph, |w, _| plain(w)),
+        Some(bold) => {
+            let flip = bold ^ brush;
+            let value = |w, right| plain(w) ^ right & flip;
+            paint_text_rows::<true>(rows, shift, at, size, text, glyph, value);
+        }
+    }
+}
+
+/// [`paint_text`], with the pixels that `value` gives for a word: from the
+/// bits that are set pixels, and those just right of one if `BOLD`.
+#[inline(never)]
+fn paint_text_rows<const BOLD: bool>(
+    rows: &mut impl Rows,
+    shift: u32,
+    (x, y): (usize, usize),
+    (width, height): (usize, usize),
+    text: &[u8],
+    glyph: impl Fn(u8, usize) -> u8,
+    value: impl Fn(u32, u32) -> u32,
+) {
+    let masks = &GLYPH_MASKS[shift as usize & 3];
+    let half = 4 << shift;
+    let bits = (width as u32) << shift;
+    let all = !0u8 << (8 - width);
+    let start = x << shift;
+
+    for r in 0..height {
+        let mut words = rows.row(y + r).iter_mut().skip(start >> 5);
+
+        // The word being made up: its bits that are set pixels and right of
+        // one, how many are made up, and those to keep of what is on the
+        // screen.
+        let (mut set, mut right) = (0, 0);
+        let mut filled = start as u32 & 31;
+        let mut keep = (1 << filled) - 1;
+
+        let mut add = |mask: u32, bold: u32, n: u32| {
+            set |= mask << filled;
+            if BOLD {
+                right |= bold << filled;
+            }
+
+            filled += n;
+            if filled < 32 {
+                return;
+            }
+
+            if let Some(w) = words.next() {
+                let value = value(set, right);
+                *w = if keep == 0 {
+                    value
+                } else {
+                    *w & keep | value & !keep
+                };
+            }
+
+            keep = 0;
+            filled -= 32;
+            let rest = |mask: u32| if filled == 0 { 0 } else { mask >> (n - filled) };
+            set = rest(mask);
+            if BOLD {
+                right = rest(bold);
+            }
+        };
+
+        for &c in text {
+            let row = glyph(c, r);
+            let halves = |row: u8| (masks[usize::from(row >> 4)], masks[usize::from(row & 15)]);
+            let (left, low) = halves(row);
+            let (bold_left, bold_low) = if BOLD {
+                halves(row >> 1 & !row & all)
+            } else {
+                (0, 0)
+            };
+
+            if shift == 3 {
+                add(left, bold_left, 32);
+                add(low, bold_low, bits - 32);
+            } else {
+                add(left | low << half, bold_left | bold_low << half, bits);
+            }
+        }
+
+        if filled != 0
+            && let Some(w) = words.next()
+        {
+            let keep = keep | !0 << filled;
+            *w = *w & keep | value(set, right) & !keep;
+        }
+    }
+}
+
 /// Paint what is in word `word` of each row of a glyph: its cell is the bits
 /// in `all`, and its set pixels those of `mask`.
 #[inline(always)]
@@ -1398,15 +1520,17 @@ mod tests {
         }
     }
 
+    #[derive(Clone, PartialEq)]
+    struct Screen(Vec<Vec<u32>>);
+
+    impl Rows for Screen {
+        fn row(&mut self, y: usize) -> &mut [u32] {
+            self.0.get_mut(y).map_or(&mut [], |row| row)
+        }
+    }
+
     #[test]
     fn glyphs_match_their_rows() {
-        struct Screen(Vec<Vec<u32>>);
-        impl Rows for Screen {
-            fn row(&mut self, y: usize) -> &mut [u32] {
-                self.0.get_mut(y).map_or(&mut [], |row| row)
-            }
-        }
-
         let brush = |clear: u32, flip: u32| Brush { clear, flip };
         let glyph = [0x81, 0x7e, 0x00, 0xff, 0x35, 0xc4, 0x1f, 0xf0];
 
@@ -1503,6 +1627,69 @@ mod tests {
 
             let expected: Vec<u8> = values.iter().map(|&v| 0x40 | v).collect();
             assert_eq!(sent(&out), expected, "{bpp} bpp");
+        }
+    }
+
+    #[test]
+    fn text_matches_glyph_by_glyph() {
+        let glyph = |c: u8, r: usize| (c ^ r as u8).wrapping_mul(0x9d);
+
+        for shift in 0..4 {
+            let bpp = 1 << shift;
+            let (pen, brush) = (replicate(bpp, 0x5a), replicate(bpp, 0xe7));
+            let paint = GlyphPaint {
+                cell: Brush {
+                    clear: !0,
+                    flip: brush,
+                },
+                set: Brush {
+                    clear: 0,
+                    flip: pen ^ brush,
+                },
+            };
+
+            let bold = replicate(bpp, 0x33);
+            let bold_paint = GlyphPaint {
+                cell: Brush { clear: 0, flip: 0 },
+                set: Brush {
+                    clear: !0,
+                    flip: bold,
+                },
+            };
+
+            for width in 4..=8 {
+                let all = !0 << (8 - width);
+
+                for x in 0..34 {
+                    for n in 1..=22u8 {
+                        let (n, bold) = (n.div_ceil(2), (n & 1 != 0).then_some(bold));
+                        let row =
+                            |y: u32| (0..32).map(move |i| (y * 32 + i).wrapping_mul(0x9e37_79b9));
+                        let mut want = Screen((1..6).map(|y| row(y).collect()).collect());
+                        let mut got = want.clone();
+                        let text: Vec<u8> = (0..n).map(|i| i.wrapping_mul(37)).collect();
+
+                        for (i, &c) in text.iter().enumerate() {
+                            for r in 0..3 {
+                                let (x, bits) = (x + i * width, glyph(c, r) & all);
+                                paint_cell_row(want.row(r + 1), shift, x, all, bits, paint);
+
+                                let right = bits >> 1 & !bits & all;
+                                if bold.is_some() {
+                                    let row = want.row(r + 1);
+                                    paint_cell_row(row, shift, x, all, right, bold_paint);
+                                }
+                            }
+                        }
+
+                        let glyph = |c, r| glyph(c, r) & all;
+                        let size = (width, 3);
+                        let colours = TextColours { pen, brush, bold };
+                        paint_text(&mut got, shift, (x, 1), size, &text, glyph, colours);
+                        assert!(got == want, "{bpp} bits, width {width}, x {x}, {n} long");
+                    }
+                }
+            }
         }
     }
 

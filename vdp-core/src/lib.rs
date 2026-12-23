@@ -147,6 +147,14 @@ pub trait Hal: Sized {
         None
     }
 
+    /// Take the bytes of VDPSerial that [`Hal::read_input`] would return at
+    /// once, up to the first that `wanted` is false for (which is not taken),
+    /// into `bytes`: how many there were.
+    fn serial_take_while(&mut self, bytes: &mut [u8], wanted: impl Fn(u8) -> bool) -> usize {
+        let _ = (bytes, wanted);
+        0
+    }
+
     /// Wait at most `timeout` for the next key event or mouse report
     /// (never [`Input::Serial`]), leaving VDPSerial input unread, so that
     /// (with flow control) MOS is held back while output is paused. `None`
@@ -1479,6 +1487,23 @@ pub(crate) mod tests {
             }
 
             Some(std::array::from_fn(|_| self.vdp_rx.pop_front().unwrap()))
+        }
+
+        fn serial_take_while(&mut self, bytes: &mut [u8], wanted: impl Fn(u8) -> bool) -> usize {
+            // In small pieces, as they arrive on the Agon.
+            let most = if self.buffered {
+                bytes.len().min(self.vdp_rx.len() % 61)
+            } else {
+                0
+            };
+
+            let mut n = 0;
+            while n < most && wanted(self.vdp_rx[0]) {
+                bytes[n] = self.vdp_rx.pop_front().unwrap();
+                n += 1;
+            }
+
+            n
         }
 
         fn vdp_serial_read_ready(&mut self, buf: &mut [u8]) -> usize {
@@ -4219,7 +4244,15 @@ pub(crate) mod tests {
 
     #[test]
     fn terminal_takes_buffered_input_as_it_does_bytes() {
-        for seed in 1..=60 {
+        std::thread::scope(|threads| {
+            for first in 1..=4 {
+                threads.spawn(move || compare_terminal_input((first..=60).step_by(4)));
+            }
+        });
+    }
+
+    fn compare_terminal_input(seeds: impl Iterator<Item = u32>) {
+        for seed in seeds {
             let noise = terminal_noise(seed, 1500);
             let mode = [0, 3, 8, 11][seed as usize % 4];
 

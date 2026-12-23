@@ -224,6 +224,26 @@ impl Hal for AgonHAL {
         Some(bytes)
     }
 
+    fn serial_take_while(&mut self, bytes: &mut [u8], wanted: impl Fn(u8) -> bool) -> usize {
+        // Traced bytes are printed one by one.
+        if cfg!(feature = "trace-vdpserial") {
+            return 0;
+        }
+
+        let held = &self.vdp_rx[self.vdp_rx_pos..self.vdp_rx_len];
+        let mut n = 0;
+        for (to, &from) in bytes.iter_mut().zip(held) {
+            if !wanted(from) {
+                break;
+            }
+            *to = from;
+            n += 1;
+        }
+
+        self.vdp_rx_pos += n;
+        n
+    }
+
     fn read_input(&mut self, timeout: Duration) -> Option<Input> {
         // Bytes already taken from the UART come straight back: checking
         // the keyboard, mouse and problem counters costs ~30us, which per

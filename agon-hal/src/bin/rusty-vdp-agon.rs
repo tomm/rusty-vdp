@@ -94,16 +94,19 @@ fn bench_probe(vdp: &mut RustyVdp<AgonHAL>) {
 
     let p = Vdp(vdp);
     let table = std::thread::Builder::new()
-        .stack_size(64 * 1024)
+        .stack_size(32 * 1024)
         .spawn(move || {
             let p = p;
             // SAFETY: as above; nothing else has the VDP until this returns.
             let vdp = unsafe { &mut *p.0 };
-            let r = vdp.bench(&[11, 10, 9, 8], std::time::Duration::from_millis(500));
+            let r = vdp.bench(&[11, 10, 9, 8], std::time::Duration::from_millis(if option_env!("PROBE_QUICK").is_some() { 5 } else { 500 }));
             let mut t = r.table();
             for m in [11u8, 8] {
                 vdp.write_vdu(&[22, m, 23, 0, 0xC0, 0]);
                 t += &format!("layers, mode {m}:\n{}", vdp.bench_layers());
+            }
+            for m in [6u8, 4, 8] {
+                t += &format!("terminal, mode {m}, per byte:\n{}", vdp.bench_terminal(m));
             }
             t
         })

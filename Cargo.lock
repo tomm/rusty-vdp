@@ -19,11 +19,11 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "esp32-ulp"
-version = "2.16.0-rev10"
+version = "2.16.0-rev11"
 
 [[package]]
 name = "host-hal"
-version = "2.16.0-rev10"
+version = "2.16.0-rev11"
 dependencies = [
  "crossbeam-channel",
  "vdp-core",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-vdp"
-version = "2.16.0-rev10"
+version = "2.16.0-rev11"
 dependencies = [
  "host-hal",
  "vdp-core",
@@ -39,4 +39,4 @@ dependencies = [
 
 [[package]]
 name = "vdp-core"
-version = "2.16.0-rev10"
+version = "2.16.0-rev11"

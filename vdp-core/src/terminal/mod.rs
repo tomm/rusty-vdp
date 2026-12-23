@@ -56,6 +56,16 @@ pub(crate) trait TermHost {
     fn paint_cell(&mut self, _cell: &CellPaint) -> bool {
         false
     }
+    /// Paint characters side by side; `false`, drawing nothing, if the host
+    /// can only draw spans.
+    fn paint_text(&mut self, _line: &TextPaint) -> bool {
+        false
+    }
+    /// Take input from the eZ80 that has already arrived, up to the first byte
+    /// that is not `printable`, into `text`: how many bytes there were.
+    fn take_text(&mut self, _text: &mut [u8], _printable: impl Fn(u8) -> bool) -> usize {
+        0
+    }
     /// Whether more input from the eZ80 has already arrived.
     fn input_waiting(&self) -> bool {
         false
@@ -278,6 +288,10 @@ impl Cell {
         Cell(if on { self.0 | bit } else { self.0 & !bit })
     }
 
+    fn with_char(self, ch: u8) -> Self {
+        Cell(self.0 & !0xff | u32::from(ch))
+    }
+
     #[cfg(test)]
     pub(crate) fn ch(self) -> u8 {
         self.0 as u8
@@ -426,6 +440,8 @@ const EXT_END: u8 = b'$';
 const EXT_REPLY: u8 = b'$';
 const EXT_USER: u8 = b'#';
 const EXT_MAX_SUBCMD: usize = 16;
+/// The most characters printed at once.
+const MAX_TEXT: usize = 80;
 /// Where an `ESC _ G` command's name starts.
 const EXT_NAME_AT: usize = 3;
 const MAX_CSI_PARAMS: usize = 12;
@@ -645,9 +661,16 @@ impl Terminal {
     /// Take a byte from the eZ80 (FabGL's `Terminal::write`): through the
     /// emulated terminal's translation, if any, into the input.
     pub(crate) fn write<H: TermHost>(&mut self, c: u8, host: &mut H) -> Option<TermEvent> {
-        if self.term_info.is_none() || self.write_fabgl_seq {
-            self.feed(c, host);
-        } else if self.conv.passes(c) {
+        let translated = self.term_info.is_some() && !self.write_fabgl_seq;
+        let passes = !translated || self.conv.passes(c);
+
+        // Characters, and nothing that they could be part of.
+        if passes && !is_ctrl(c) && self.input.is_empty() && !self.write_fabgl_seq {
+            self.last_written = self.write_text(c, translated, host);
+            return self.event.take();
+        }
+
+        if passes {
             self.feed(c, host);
         } else {
             let info = self.term_info.unwrap();
@@ -668,6 +691,38 @@ impl Terminal {
 
         self.last_written = c;
         self.event.take()
+    }
+
+    /// Print character `c`, and those after it that have already arrived: the
+    /// last of them. As [`Self::feed`] for each, but much quicker.
+    fn write_text<H: TermHost>(&mut self, c: u8, translated: bool, host: &mut H) -> u8 {
+        self.prev_cursor_enabled = self.enable_cursor(false, host);
+        self.prev_blinking_text_enabled = self.enable_blinking_text(false);
+
+        let mut text = [0; MAX_TEXT];
+        text[0] = c;
+        let more = host.take_text(&mut text[1..], |c| {
+            !is_ctrl(c) && (!translated || terminfo::Converter::is_plain(c))
+        });
+        let text = &mut text[..=more];
+        let last = text[more];
+
+        if self.has_dec_graphics() {
+            text.iter_mut().for_each(|c| *c = dec_graphics(*c));
+        }
+
+        let mut rest = &*text;
+        while let Some(&c) = rest.first() {
+            let mut n = self.set_text(rest, host);
+            if n == 0 {
+                self.set_char(c, host);
+                n = 1;
+            }
+            rest = &rest[n..];
+        }
+
+        self.end_item(host);
+        last
     }
 
     /// Bytes put before the rest of the input (FabGL's
@@ -744,13 +799,17 @@ impl Terminal {
 
     /// A character that is not a control code.
     fn print<H: TermHost>(&mut self, c: u8, host: &mut H) {
-        let c = if self.charsets[self.charset_index] == 0 || (!self.ansi_mode && self.vt52_graphics)
-        {
+        let c = if self.has_dec_graphics() {
             dec_graphics(c)
         } else {
             c
         };
         self.set_char(c, host);
+    }
+
+    /// Whether characters are DEC's graphics.
+    fn has_dec_graphics(&self) -> bool {
+        self.charsets[self.charset_index] == 0 || (!self.ansi_mode && self.vt52_graphics)
     }
 
     /// The next byte of the item (FabGL's `getNextCode`); `None` if it has
@@ -2155,17 +2214,85 @@ impl Terminal {
     // ------------------------------------------------------------------
     // Characters and editing.
 
+    /// Print what fits on the cursor's line of `text` (not empty): how many
+    /// characters. As [`Self::set_char`] for each, or 0, doing nothing but
+    /// wrap, if it has to be that.
+    fn set_text<H: TermHost>(&mut self, text: &[u8], host: &mut H) -> usize {
+        self.wrap(host);
+
+        let (x, y) = (self.cursor_x, self.cursor_y);
+        let font = &self.font;
+        let canvas = *host.canvas();
+        let o = canvas.glyph;
+        let (sw, sh) = host.screen_size();
+        let (sw, sh) = (i32::from(sw), i32::from(sh));
+
+        if self.insert_mode
+            || self.cell(x, y).double_width() != self.opts.double_width
+            || !(4..=8).contains(&font.width)
+            || o.italic
+            || o.double_width != 0
+            || !o.fill_background
+            || self.columns * i32::from(font.width) > sw
+            || y * i32::from(font.height) > sh
+        {
+            return 0;
+        }
+
+        let n = text.len().min((self.columns - x + 1) as usize);
+        let text = &text[..n];
+        let (pen, brush) = glyph_colours(o, canvas.pen, canvas.brush, canvas.swap);
+        let line = TextPaint {
+            x: ((x - 1) * i32::from(font.width)) as u16,
+            y: ((y - 1) * i32::from(font.height)) as u16,
+            text,
+            font,
+            blank: o.blank,
+            underline: o.underline,
+            pen: host.pixel(pen),
+            brush: host.pixel(brush),
+            bold: (o.bold && !o.blank).then(|| host.pixel(bold_colour(pen))),
+        };
+        if !host.paint_text(&line) {
+            return 0;
+        }
+
+        // A line's cells all have its double width.
+        let cell = self.blank_cell();
+        let start = (x - 1) as usize;
+        let cells = &mut self.map.row_mut(y)[start..start + n];
+        for (to, &c) in cells.iter_mut().zip(text) {
+            *to = cell.with_char(c);
+        }
+
+        if self.opts.blink {
+            self.prev_blinking_text_enabled = true;
+        }
+
+        self.set_cursor_pos(x + n as i32, y);
+        self.past_last_col = x + n as i32 > self.columns;
+        n
+    }
+
+    /// Before a character: to the next line if the last one was in the last
+    /// column. Whether that scrolled.
+    fn wrap<H: TermHost>(&mut self, host: &mut H) -> bool {
+        if !self.past_last_col || !self.wraparound {
+            return false;
+        }
+
+        self.set_cursor_pos(1, self.cursor_y);
+        let scrolls = self.move_down();
+        if scrolls {
+            self.scroll_up(host);
+        }
+        scrolls
+    }
+
     /// FabGL's `makeGlyphItem` and `setChar`: `c` at the cursor, which
     /// moves on. True if the screen scrolled.
     fn set_char<H: TermHost>(&mut self, c: u8, host: &mut H) -> bool {
-        let mut scrolled = false;
-        if self.past_last_col && self.wraparound {
-            self.set_cursor_pos(1, self.cursor_y);
-            if self.move_down() {
-                self.scroll_up(host);
-                scrolled = true;
-            }
-        }
+        let scrolled = self.wrap(host);
 
         if self.insert_mode {
             self.insert_at(self.cursor_x, self.cursor_y, 1, host);
@@ -2776,6 +2903,36 @@ pub(crate) struct CellPaint<'a> {
     pub bold: Option<u8>,
 }
 
+/// Characters side by side as [`TermHost::paint_text`] paints them, all of
+/// them on the screen, with a font 4 to 8 pixels wide.
+pub(crate) struct TextPaint<'a> {
+    pub x: u16,
+    pub y: u16,
+    pub text: &'a [u8],
+    pub font: &'a TermFont,
+    pub blank: bool,
+    pub underline: bool,
+    /// Pixel values, as [`CellPaint`]'s.
+    pub pen: u8,
+    pub brush: u8,
+    pub bold: Option<u8>,
+}
+
+impl TextPaint<'_> {
+    /// Row `r` of character `c`, as [`CellPaint`]'s rows.
+    #[inline(always)]
+    pub(crate) fn glyph_row(&self, c: u8, r: usize) -> u8 {
+        let all = !0 << (8 - self.font.width);
+        if self.blank {
+            0
+        } else if self.underline && r + 1 == usize::from(self.font.height) {
+            all
+        } else {
+            self.font.byte(c, r) & all
+        }
+    }
+}
+
 /// The tallest glyph [`paint_glyph`] takes: more than FabGL's fonts.
 const MAX_PAINTED_ROWS: usize = 24;
 
@@ -2832,17 +2989,21 @@ fn paint_glyph<H: TermHost>(host: &mut H, g: &GlyphDraw, byte: &impl Fn(usize) -
 impl GlyphDraw {
     /// The colours of its set pixels and of the others.
     fn colours(&self) -> (Rgb, Rgb) {
-        let (mut pen, mut brush) = (self.pen, self.brush);
-        if self.opts.invert ^ self.swap {
-            std::mem::swap(&mut pen, &mut brush);
-        }
-
-        if self.opts.reduce_luminosity {
-            pen = pen.map(|c| c.min(128));
-        }
-
-        (pen, brush)
+        glyph_colours(self.opts, self.pen, self.brush, self.swap)
     }
+}
+
+/// The colours of a glyph's set pixels and of the others.
+fn glyph_colours(opts: GlyphOptions, mut pen: Rgb, mut brush: Rgb, swap: bool) -> (Rgb, Rgb) {
+    if opts.invert ^ swap {
+        std::mem::swap(&mut pen, &mut brush);
+    }
+
+    if opts.reduce_luminosity {
+        pen = pen.map(|c| c.min(128));
+    }
+
+    (pen, brush)
 }
 
 /// The colour bold text's extra pixels are in.

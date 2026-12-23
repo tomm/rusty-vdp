@@ -37,3 +37,21 @@
 *AgonHALE17transparent_paint*
 *AgonHALE21cursor_scroll_or_wrap*
 *AgonHALE18with_active_cursor*
+
+# Terminal mode: text, then what sequences use most.
+*AgonHALE14terminal_write*
+_RINvMs*_NtCs*_8vdp_core8terminal*8Terminal10write_text*
+_RINvMs*_NtCs*_8vdp_core8terminal*8Terminal8set_text*
+*8TermHost10paint_text*
+_RINvNtCs*_8vdp_core6packed10paint_text*
+_RINvNtCs*_8vdp_core6packed15paint_text_rows*
+_RINvMs*_NtCs*_8vdp_core8terminal*8Terminal8end_item*
+_RINvMs*_NtCs*_8vdp_core8terminal*8Terminal4feed*
+_RINvMs*_NtCs*_8vdp_core8terminal*8Terminal9swap_rect*
+_RINvMs*_NtCs*_8vdp_core8terminal*8Terminal9exec_ctrl*
+_RINvMs*_NtCs*_8vdp_core8terminal*8Terminal9scroll_up*
+_RINvMs*_NtCs*_8vdp_core8terminal*8Terminal11consume_csi*
+_RINvMs*_NtCs*_8vdp_core8terminal*8Terminal6params*
+_RINvMs*_NtCs*_8vdp_core8terminal*8Terminal3sgr*
+_RINvMs*_NtCs*_8vdp_core8terminal*8Terminal8set_char*
+*8TermHost10paint_cell*

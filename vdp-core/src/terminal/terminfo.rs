@@ -693,7 +693,12 @@ pub(crate) struct Converter {
 impl Converter {
     /// Whether byte `c` is just a character, not (part of) a sequence.
     pub(crate) fn passes(&self, c: u8) -> bool {
-        self.matched.is_empty() && c >= 32 && c != 0x7F && c != b'~'
+        self.matched.is_empty() && Self::is_plain(c)
+    }
+
+    /// Whether `c`, outside a sequence, is just a character.
+    pub(crate) fn is_plain(c: u8) -> bool {
+        c >= 32 && c != 0x7F && c != b'~'
     }
 
     /// Take byte `c` from the eZ80: what goes on to the terminal (nothing

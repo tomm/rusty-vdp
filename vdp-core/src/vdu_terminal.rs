@@ -8,11 +8,11 @@ use crate::bitmaps::{Bitmap, Format};
 use crate::buffers::BlockData;
 use crate::draw::PAINT_SET;
 use crate::keyboard::{KeyItem, Leds, vk};
-use crate::packed::{self, Brush, GlyphPaint, Rows};
+use crate::packed::{self, Brush, GlyphPaint, Rows, TextColours};
 use crate::protocol::COMMS_TIMEOUT;
 use crate::terminal::{
     CellPaint, Draw, FabCanvas, FontData, GlyphOptions, SpriteCmd, SpriteFormat, TermEvent,
-    TermFont, TermHost, Terminal, colours::Rgb, swap_values,
+    TermFont, TermHost, Terminal, TextPaint, colours::Rgb, swap_values,
 };
 use crate::text::Rect;
 use crate::video::Rgb222;
@@ -156,6 +156,36 @@ impl<H: Hal> TermHost for RustyVdp<H> {
         }
 
         true
+    }
+
+    fn paint_text(&mut self, line: &TextPaint) -> bool {
+        let Some((bpp, mut rows)) = self.hal.video_rows() else {
+            return false;
+        };
+
+        let value = |pixel| packed::replicate(bpp, pixel);
+        packed::paint_text(
+            &mut rows,
+            bpp.trailing_zeros(),
+            (line.x.into(), line.y.into()),
+            (line.font.width.into(), line.font.height.into()),
+            line.text,
+            |c, r| line.glyph_row(c, r),
+            TextColours {
+                pen: value(line.pen),
+                brush: value(line.brush),
+                bold: line.bold.map(value),
+            },
+        );
+        true
+    }
+
+    fn take_text(&mut self, text: &mut [u8], printable: impl Fn(u8) -> bool) -> usize {
+        if self.injected.is_empty() {
+            self.hal.serial_take_while(text, printable)
+        } else {
+            self.injected.take_while(text, printable)
+        }
     }
 
     fn input_waiting(&self) -> bool {

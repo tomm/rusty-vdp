@@ -35,6 +35,22 @@ impl Injected {
         Some(args)
     }
 
+    /// Take bytes up to the first that `wanted` is false for (which is not
+    /// taken), into `out`: how many there were.
+    pub(crate) fn take_while(&mut self, out: &mut [u8], wanted: impl Fn(u8) -> bool) -> usize {
+        let mut n = 0;
+        for (to, &from) in out.iter_mut().zip(&self.bytes[self.taken..]) {
+            if !wanted(from) {
+                break;
+            }
+            *to = from;
+            n += 1;
+        }
+
+        self.taken += n;
+        n
+    }
+
     /// Put back a byte before the others.
     pub(crate) fn push_front(&mut self, b: u8) {
         if self.taken > 0 {
@@ -84,6 +100,13 @@ mod tests {
         assert_eq!(q.front(), Some(&b'C'));
         assert_eq!(q.take(), Some(*b"Cdefg"));
         assert!(q.is_empty());
+
+        q.push(b"abc!d");
+        let mut out = [0; 8];
+        assert_eq!(q.take_while(&mut out[..2], |c| c != b'!'), 2);
+        assert_eq!(q.take_while(&mut out[2..], |c| c != b'!'), 1);
+        assert_eq!(q.take_while(&mut out[3..], |c| c != b'!'), 0);
+        assert_eq!((&out[..3], q.take()), (&b"abc"[..], Some(*b"!d")));
 
         q.push_front(b'x');
         assert_eq!((q.pop_front(), q.pop_front()), (Some(b'x'), None));

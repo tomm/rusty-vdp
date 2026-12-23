@@ -495,6 +495,61 @@ impl<H: Hal> RustyVdp<H> {
         out
     }
 
+    /// Microseconds a byte of some of termbench's text takes in terminal mode,
+    /// in `mode`: VDPSerial brings one each 8.7 us.
+    pub fn bench_terminal(&mut self, mode: u8) -> String {
+        const LINE: &[u8] = b"\r\nThe quick brown fox jumps over the lazy dog. \
+            0123456789 ABCDEFGHIJKLMNOPQRSTUV";
+        const TESTS: [(&str, &[u8]); 9] = [
+            ("wrapping", LINE.split_at(2).1),
+            ("lines, scrolling", LINE),
+            (
+                "bold",
+                b"\x1b[1m\rThe quick brown fox jumps over the lazy dog.\x1b[m",
+            ),
+            (
+                "8 colours",
+                b"\r\x1b[31;42mab\x1b[32;43mab\x1b[33;44mab\x1b[34;45mab",
+            ),
+            ("single characters", b"a\x08b\x08"),
+            ("CUP", b"\x1b[12;40H"),
+            ("SGR", b"\x1b[31;42m"),
+            ("double width", b"\x1b[2;1H\x1b#6Double width"),
+            ("reverse video", b"\x1b[?5h\x1b[?5l"),
+        ];
+
+        let run = |v: &mut Self, bytes: &[u8]| {
+            v.injected.push(bytes);
+            while !v.injected.is_empty() {
+                v.process_terminal();
+            }
+        };
+
+        self.write_vdu(&[22, mode, 23, 0, 0xFF]);
+        let info = &self.mode.info;
+        let mut out = format!(
+            "  ({}x{}, {} colours)\n",
+            info.width, info.height, info.colours
+        );
+
+        for (name, bytes) in TESTS {
+            run(self, b"\x1b[m\x1b[2J\x1b[H");
+
+            // About as many as the HAL reads at once.
+            let stream = bytes.repeat(6400 / bytes.len());
+            let start = Instant::now();
+            for bytes in stream.chunks(64) {
+                run(self, bytes);
+            }
+
+            let us = start.elapsed().as_secs_f64() * 1e6 / stream.len() as f64;
+            out += &format!("  {name}: {us:.2}us\n");
+        }
+
+        run(self, b"\x1b_#Q!$");
+        out
+    }
+
     /// Run vdpbench's tests in each of `modes`, each for `per_test`.
     pub fn bench(&mut self, modes: &[u8], per_test: Duration) -> Results {
         self.write_vdu(&upload_bitmap());
@@ -599,5 +654,10 @@ mod tests {
 
         assert!(r.rates.iter().all(|m| m.iter().all(|&x| x > 0.0)));
         assert!(r.table().contains("Overall score"));
+
+        // Back to VDU commands after it.
+        assert!(vdp.bench_terminal(6).contains("640x240, 2 colours"));
+        assert!(vdp.bench_terminal(3).contains("640x240, 64 colours"));
+        assert!(vdp.terminal.is_none());
     }
 }
