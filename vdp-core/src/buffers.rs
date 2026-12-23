@@ -22,10 +22,20 @@ pub struct BlockData {
     /// For blocks made by "create" (3), which output can be sent to: where
     /// the next byte goes.
     write_pos: Option<AtomicU32>,
+    /// A number no other block has had.
+    id: u32,
+    /// How many times it has been changed.
+    changes: AtomicU32,
 }
 
 /// A shared block of buffer data.
 pub type Block = Arc<BlockData>;
+
+/// The next [`BlockData::id`].
+fn next_id() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    NEXT.fetch_add(1, Relaxed)
+}
 
 impl BlockData {
     /// A block holding `data`.
@@ -33,6 +43,8 @@ impl BlockData {
         Arc::new(Self {
             data: data.into_iter().map(AtomicU8::new).collect(),
             write_pos: None,
+            id: next_id(),
+            changes: AtomicU32::new(0),
         })
     }
 
@@ -41,6 +53,8 @@ impl BlockData {
         Arc::new(Self {
             data: (0..size).map(|_| AtomicU8::new(0)).collect(),
             write_pos: Some(AtomicU32::new(0)),
+            id: next_id(),
+            changes: AtomicU32::new(0),
         })
     }
 
@@ -53,6 +67,8 @@ impl BlockData {
         Some(Arc::new(Self {
             data: data.into_boxed_slice(),
             write_pos: Some(AtomicU32::new(0)),
+            id: next_id(),
+            changes: AtomicU32::new(0),
         }))
     }
 
@@ -69,11 +85,33 @@ impl BlockData {
         self.data.get(index).map(|b| b.load(Relaxed))
     }
 
+    /// A stamp for what the block holds: another block's, or this one's
+    /// once it has been changed, is different.
+    pub(crate) fn stamp(&self) -> (u32, u32) {
+        (self.id, self.changes.load(Relaxed))
+    }
+
+    /// Count a change. Blocks are only changed by the VDU loop, so this
+    /// need not be one atomic step.
+    #[inline]
+    fn changed(&self) {
+        let n = self.changes.load(Relaxed);
+        self.changes.store(n.wrapping_add(1), Relaxed);
+    }
+
+    /// The bytes in `range`, if they are all in the block: to read, as
+    /// changes made through this are not counted ([`BlockData::stamp`]).
+    #[inline]
+    pub(crate) fn slice(&self, range: core::ops::Range<usize>) -> Option<&[AtomicU8]> {
+        self.data.get(range)
+    }
+
     /// Set a byte. `false` if `index` is out of range.
     pub fn set(&self, index: usize, value: u8) -> bool {
         match self.data.get(index) {
             Some(b) => {
                 b.store(value, Relaxed);
+                self.changed();
                 true
             }
             None => false,
@@ -87,13 +125,14 @@ impl BlockData {
     /// Copy `data` in at `offset`; `false` (copying nothing) if it would
     /// not fit.
     pub fn write_at(&self, offset: usize, data: &[u8]) -> bool {
-        if offset + data.len() > self.len() {
+        let Some(to) = self.data.get(offset..offset + data.len()) else {
             return false;
-        }
+        };
 
-        for (i, &b) in data.iter().enumerate() {
-            self.data[offset + i].store(b, Relaxed);
+        for (d, &b) in to.iter().zip(data) {
+            d.store(b, Relaxed);
         }
+        self.changed();
 
         true
     }
@@ -114,6 +153,7 @@ impl BlockData {
         }
 
         self.data[p].store(value, Relaxed);
+        self.changed();
         pos.store(p as u32 + 1, Relaxed);
         true
     }

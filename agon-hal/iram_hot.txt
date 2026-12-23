@@ -4,7 +4,9 @@
 # build. One glob per line, matched against v0-mangled symbol names
 # (`E<length><name>` ends a RustyVdp<AgonHAL> method's path). A glob that
 # matches nothing is not an error: see target/iram-hot.txt after a build.
-# IRAM left over after this goes to the heap.
+# A glob after `!` leaves out functions that others match. IRAM left over
+# after this goes to the heap: keep at least 8 KB of it (the "IRAM" line
+# ESP-IDF's heap_init logs at start-up).
 
 # Command loop and dispatch.
 *AgonHALE12process_next*
@@ -39,6 +41,12 @@ _RINvMs*_NtCs*_8vdp_core4draw*
 _RNvNtCs*_8vdp_core4draw*
 _RNvNtCs*_8vdp_core6packed*
 *AgonHALE16draw_bitmap_data*
+*AgonHALE18draw_bitmap_packed*
+
+# Sprites, taken off and shown again around drawing.
+*7spritesINt*AgonHALE4save*
+*7spritesINt*AgonHALE7restore*
+*7spritesINt*AgonHALE11draw_sprite*
 
 # Text.
 *AgonHALE9plot_char*
@@ -47,3 +55,19 @@ _RNvNtCs*_8vdp_core6packed*
 # Framebuffer access.
 _RNvM*_NtCs*_8agon_hal5video*
 _RNvXCs*_8agon_hal*_8vdp_core3Hal??video_*
+
+# Matched above, but seldom called.
+!*8vdp_core6packed12signal_table*
+!*5Video12connect_pins*
+!*Hal20video_set_hw_sprites*
+!*Hal23video_set_palette_bands*
+!*Hal18video_swap_buffers*
+!*5Video8set_mode*
+# Worth it only for work done often: a flood or a tile layer takes
+# milliseconds, in a few small loops.
+!*8vdp_core4drawNtB*_4Rows*
+!*AgonHALE10flood_fill*
+!*8vdp_core6packed*draw_tile*
+!*8vdp_core6packed*pack_tile*
+!*8vdp_core6packed10scan_right*
+!*8vdp_core6packed9scan_left*

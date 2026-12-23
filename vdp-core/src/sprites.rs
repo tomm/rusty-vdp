@@ -25,11 +25,11 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::bitmaps::{Bitmap, Format};
-use crate::draw::Pen;
+use crate::bitmaps::{Bitmap, BitmapPaint, Format};
+use crate::draw::{PAINT_SET, Pen};
 use crate::text::Rect;
 use crate::video::HwSprite;
-use crate::{Hal, RustyVdp, graphics_log};
+use crate::{Hal, RustyVdp, graphics_log, packed};
 
 /// Number of sprites (agon-vdp's `MAX_SPRITES`).
 pub const MAX_SPRITES: usize = 256;
@@ -47,7 +47,107 @@ const PAINT_XOR: u8 = 3;
 #[derive(Clone, Debug)]
 struct Saved {
     area: Rect,
-    pixels: Vec<u8>,
+    /// A row at a time: the framebuffer's words that hold them
+    /// ([`Hal::video_packed_row`]) or, if the HAL has none, as if it had 8
+    /// bits a pixel.
+    pixels: Vec<u32>,
+}
+
+/// Bitmaps made up as packed pixels, to show sprites quickly.
+///
+/// One is made up when it is shown for the second time running, so not for
+/// animations that change frame every time; and forgotten once it is not
+/// shown.
+#[derive(Debug)]
+struct Images {
+    list: Vec<CachedImage>,
+    /// Bytes the images take.
+    size: usize,
+    /// What they were made up with.
+    lut: [u8; 64],
+}
+
+/// The most memory [`Images`] takes: it is likely to be internal RAM.
+const MAX_IMAGE_BYTES: usize = 16 * 1024;
+
+#[derive(Debug)]
+struct CachedImage {
+    /// Which bitmap: [`crate::buffers::BlockData::stamp`], and how its
+    /// block is used.
+    key: ((u32, u32), u16, u16, Format),
+    /// `None` when it has been shown only once, or if there is no room.
+    image: Option<packed::Image>,
+    size: usize,
+    /// Shown since the list was last cleared of those that are not.
+    used: bool,
+}
+
+impl Default for Images {
+    fn default() -> Self {
+        Images {
+            list: Vec::new(),
+            size: 0,
+            lut: [0; 64],
+        }
+    }
+}
+
+impl Images {
+    /// `bitmap` (which must have colours) made up, if it is worth it.
+    fn get(&mut self, bitmap: &Bitmap, bpp: u8) -> Option<&packed::Image> {
+        let key = (
+            bitmap.data.stamp(),
+            bitmap.width,
+            bitmap.height,
+            bitmap.format,
+        );
+
+        let Some(i) = self.list.iter().position(|c| c.key == key) else {
+            self.list.push(CachedImage {
+                key,
+                image: None,
+                size: 0,
+                used: true,
+            });
+            return None;
+        };
+
+        let c = &mut self.list[i];
+        c.used = true;
+
+        if c.image.is_none() {
+            let (w, h) = (usize::from(bitmap.width), usize::from(bitmap.height));
+            let size = packed::Image::size(bpp, w, h);
+            if self.size + size <= MAX_IMAGE_BYTES {
+                c.image = Some(bitmap.packed_image(bpp, &self.lut));
+                c.size = size;
+                self.size += size;
+            }
+        }
+
+        c.image.as_ref()
+    }
+
+    /// Before sprites are shown: images made up with other colours are no
+    /// use.
+    fn start(&mut self, lut: &[u8; 64]) {
+        if self.lut != *lut {
+            *self = Images {
+                lut: *lut,
+                ..Images::default()
+            };
+        }
+    }
+
+    /// After sprites are shown: forget what none of them were.
+    fn end(&mut self) {
+        if self.list.is_empty() {
+            return;
+        }
+
+        self.list.retain_mut(|c| std::mem::take(&mut c.used));
+        self.size = self.list.iter().map(|c| c.size).sum();
+    }
 }
 
 /// One sprite (vdp-gl's `Sprite`).
@@ -155,6 +255,11 @@ pub struct Sprites {
     /// agon-vdp, nothing is taken off this list until the bitmap goes, when
     /// all of them lose their frames.
     users: HashMap<u16, Vec<u8>>,
+    /// The buffers of what was under the sprites taken off the screen, to
+    /// use again when they are next shown: the last on top, so that each
+    /// sprite gets its own back. None are kept past that.
+    spare: Vec<Vec<u32>>,
+    images: Images,
     /// Terminal mode's sprites.
     pub(crate) terminal: Vec<TermSprite>,
     /// The terminal's sprites are shown, not these.
@@ -173,10 +278,17 @@ impl Default for Sprites {
             hidden: false,
             hidden_at: None,
             users: HashMap::new(),
+            spare: Vec::new(),
+            images: Images::default(),
             terminal: Vec::new(),
             terminal_shown: false,
         }
     }
+}
+
+/// The screen rows of `area`, which is on the screen.
+fn area_rows(area: Rect) -> core::ops::Range<u16> {
+    area.y1 as u16..area.y2 as u16 + 1
 }
 
 impl<H: Hal> RustyVdp<H> {
@@ -208,26 +320,81 @@ impl<H: Hal> RustyVdp<H> {
         usize::from(self.sprites.active).min(self.sprites.list.len())
     }
 
-    /// Put back what was under a sprite.
-    fn restore(&mut self, saved: Saved) {
-        let w = saved.area.width() as usize;
-        for (row, y) in saved.pixels.chunks(w).zip(saved.area.y1..) {
-            self.hal
-                .video_write_span(saved.area.x1 as u16, y as u16, row);
+    /// Put back what was under a sprite. Sprites come off in the opposite
+    /// order to that they were drawn in, with nothing else drawn since, so
+    /// whole words can go back, though they may hold pixels beside it too.
+    fn restore(&mut self, Saved { area, pixels }: Saved) {
+        let (x, w) = (area.x1 as usize, area.width() as usize);
+        let stride = pixels.len() / area.height() as usize;
+
+        let mut from = pixels.chunks_exact(stride);
+        let packed = self.hal.video_packed_rows(area_rows(area), |row| {
+            let to = row.words[packed::words(row.bpp, x, w)].iter_mut();
+            if let Some(from) = from.next() {
+                to.zip(from).for_each(|(to, &from)| *to = from);
+            }
+        });
+
+        if !packed {
+            for (from, y) in pixels.chunks_exact(stride).zip(area.y1..) {
+                let mut row = vec![0; w];
+                packed::read(from, 8, 0, &mut row);
+                self.hal.video_write_span(x as u16, y as u16, &row);
+            }
         }
+
+        self.sprites.spare.push(pixels);
     }
 
     /// Save what is under `area` (clipped to the screen), if anything.
     fn save(&mut self, area: Rect) -> Option<Saved> {
-        let vis = area.intersect(&self.screen_rect())?;
+        let area = area.intersect(&self.screen_rect())?;
+        let (x, w) = (area.x1 as usize, area.width() as usize);
 
-        let mut pixels = vec![0u8; (vis.width() * vis.height()) as usize];
-        let w = vis.width() as usize;
-        for (row, y) in pixels.chunks_mut(w).zip(vis.y1..) {
-            self.hal.video_read_span(vis.x1 as u16, y as u16, row);
+        let mut pixels = self.sprites.spare.pop().unwrap_or_default();
+        pixels.clear();
+
+        let packed = self.hal.video_packed_rows(area_rows(area), |row| {
+            let words = &row.words[packed::words(row.bpp, x, w)];
+            if pixels.is_empty() {
+                pixels.reserve_exact(words.len() * area.height() as usize);
+            }
+            pixels.extend_from_slice(words);
+        });
+
+        if !packed {
+            for y in area.y1..=area.y2 {
+                let mut row = vec![0; w];
+                self.hal.video_read_span(x as u16, y as u16, &mut row);
+
+                let at = pixels.len();
+                pixels.resize(at + packed::words(8, 0, w).len(), 0);
+                packed::write(&mut pixels[at..], 8, 0, &row);
+            }
         }
 
-        Some(Saved { area: vis, pixels })
+        Some(Saved { area, pixels })
+    }
+
+    /// Draw `bitmap` for a sprite at `(x, y)`: quickly if it can be, which
+    /// is if it is all on the screen, in its own colours.
+    fn draw_sprite(&mut self, bitmap: &Bitmap, (x, y): (i32, i32), area: Rect, pen: Pen) {
+        if pen.paint == PAINT_SET
+            && bitmap.has_colours()
+            && area.intersect(&pen.clip) == Some(area)
+            && let Some(bpp) = self.hal.video_packed_row(0).map(|r| r.bpp)
+            && let Some(image) = self.sprites.images.get(bitmap, bpp)
+        {
+            let mut image = image.rows();
+            self.hal.video_packed_rows(area_rows(area), |row| {
+                if let Some(pixels) = image.next() {
+                    packed::draw_image_row(row, x as usize, pixels);
+                }
+            });
+            return;
+        }
+
+        self.draw_bitmap_data(bitmap, x, y, BitmapPaint { pen, solid: false });
     }
 
     /// Take the active sprites off the screen, putting back what was under
@@ -269,17 +436,30 @@ impl<H: Hal> RustyVdp<H> {
         // them: programs redraw everything each frame.
         let save = !self.mode.double_buffered;
 
+        // This is done around every command that draws: with no sprites, it
+        // must cost next to nothing.
+        if self.active_count() > 0 || self.sprites.terminal_shown {
+            self.sprites.images.start(self.palette.bitmap_pixels());
+        }
+
+        // The last sprite's bitmap: sprites often share one.
+        let mut last: Option<(u16, Bitmap)> = None;
+
         for i in 0..self.active_count() {
             let s = &self.sprites.list[i];
             let Some(id) = s.frame().filter(|_| s.visible && !s.hardware) else {
                 continue;
             };
 
-            let Some(bitmap) = self.bitmap(id) else {
+            let (x, y, paint) = (i32::from(s.x), i32::from(s.y), s.paint);
+
+            if last.as_ref().is_none_or(|(l, _)| *l != id) {
+                last = self.bitmap(id).map(|b| (id, b.clone()));
+            }
+            let Some((_, bitmap)) = &last else {
                 continue;
             };
 
-            let (x, y, paint) = (i32::from(s.x), i32::from(s.y), s.paint);
             let area = Rect::new(
                 x,
                 y,
@@ -287,25 +467,24 @@ impl<H: Hal> RustyVdp<H> {
                 y + i32::from(bitmap.height) - 1,
             );
 
-            let Some(vis) = area.intersect(&screen) else {
+            if area.intersect(&screen).is_none() {
                 continue;
-            };
+            }
 
             if save {
-                let mut pixels = vec![0u8; (vis.width() * vis.height()) as usize];
-                let w = vis.width() as usize;
-                for (row, y) in pixels.chunks_mut(w).zip(vis.y1..) {
-                    self.hal.video_read_span(vis.x1 as u16, y as u16, row);
-                }
-                self.sprites.list[i].saved = Some(Saved { area: vis, pixels });
+                self.sprites.list[i].saved = self.save(area);
             }
 
             let pen: Pen = self.pen(crate::video::Rgb222::BLACK, paint, screen);
-            self.draw_bitmap(id, x, y, crate::bitmaps::BitmapPaint { pen, solid: false });
+            self.draw_sprite(bitmap, (x, y), area, pen);
         }
+
         if self.sprites.terminal_shown {
             self.show_terminal_sprites(save);
         }
+
+        self.sprites.spare.clear();
+        self.sprites.images.end();
     }
 
     /// Draw the terminal's visible sprites with a frame, as FabGL (in the
@@ -336,7 +515,7 @@ impl<H: Hal> RustyVdp<H> {
                 self.sprites.terminal[i].saved = self.save(area);
             }
 
-            let paint = crate::bitmaps::BitmapPaint { pen, solid: false };
+            let paint = BitmapPaint { pen, solid: false };
             self.draw_bitmap_data(&bitmap, x, y, paint);
         }
     }
@@ -373,6 +552,13 @@ impl<H: Hal> RustyVdp<H> {
         if s.hidden && s.hidden_at.is_none_or(|t| t.elapsed() >= after) {
             self.show_sprites();
         }
+    }
+
+    /// Give back the memory kept to show the sprites again, before a mode
+    /// change, which may need it.
+    pub(crate) fn free_spare_sprite_memory(&mut self) {
+        self.sprites.spare = Vec::new();
+        self.sprites.images = Images::default();
     }
 
     /// Command 15, and others that redraw them at once.

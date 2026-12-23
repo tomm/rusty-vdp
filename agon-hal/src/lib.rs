@@ -473,6 +473,20 @@ impl Hal for AgonHAL {
         self.video.read_span(x, y, pixels);
     }
 
+    #[inline]
+    fn video_packed_row(&mut self, y: u16) -> Option<vdp_core::packed::Row<'_>> {
+        self.video.packed_row(y)
+    }
+
+    #[inline]
+    fn video_packed_rows(
+        &mut self,
+        rows: core::ops::Range<u16>,
+        f: impl FnMut(vdp_core::packed::Row<'_>),
+    ) -> bool {
+        self.video.packed_rows(rows, f)
+    }
+
     fn video_fill_rect(&mut self, x: u16, y: u16, w: u16, h: u16, pixel: u8) {
         self.video.fill_rect(x, y, w, h, pixel);
     }

@@ -257,6 +257,35 @@ pub trait Hal: Sized {
     /// off screen are left as they are.
     fn video_read_span(&mut self, x: u16, y: u16, pixels: &mut [u8]);
 
+    /// Row `y` of the framebuffer being drawn into, for HALs that keep
+    /// packed pixels ([`packed`]) in memory: bitmaps, sprites and tiles are
+    /// then drawn straight into it, which is much quicker than through
+    /// spans. A HAL returns either all rows on screen or none; `None` (the
+    /// default) also if `y` is off screen.
+    fn video_packed_row(&mut self, y: u16) -> Option<packed::Row<'_>> {
+        let _ = y;
+        None
+    }
+
+    /// Call `f` with each of rows `rows` (all on screen) in turn, as
+    /// [`Hal::video_packed_row`], for HALs that can find several more
+    /// quickly than one by one. `false`, without calling it, if there are
+    /// no packed rows.
+    fn video_packed_rows(
+        &mut self,
+        rows: core::ops::Range<u16>,
+        mut f: impl FnMut(packed::Row<'_>),
+    ) -> bool {
+        for y in rows {
+            match self.video_packed_row(y) {
+                Some(row) => f(row),
+                None => return false,
+            }
+        }
+
+        true
+    }
+
     /// Fill a `w` x `h` rectangle at `(x, y)` with pixel value `pixel`.
     /// Pixels off screen are ignored.
     fn video_fill_rect(&mut self, x: u16, y: u16, w: u16, h: u16, pixel: u8);
@@ -680,6 +709,7 @@ impl<H: Hal> RustyVdp<H> {
     pub fn set_mode(&mut self, mode: VideoMode) -> Result<(), VideoError> {
         // What sprites saved belongs to the old screen.
         self.hide_sprites();
+        self.free_spare_sprite_memory();
         self.hal.video_set_mode(&mode)?;
 
         self.restart_frame_timing();
@@ -1160,8 +1190,10 @@ pub(crate) mod tests {
         mode: Option<VideoMode>,
         fb_width: u16,
         fb_height: u16,
-        /// Pixel values; two buffers if double buffered.
-        buffers: Vec<Vec<u8>>,
+        /// Two if double buffered.
+        buffers: Vec<Framebuffer>,
+        /// Offer no packed rows ([`Hal::video_packed_row`]), only spans.
+        pub(crate) spans_only: bool,
         /// The buffer drawn into; the other one (if any) is shown.
         drawing: usize,
         /// Calls to `video_move_rows`.
@@ -1178,6 +1210,47 @@ pub(crate) mod tests {
         /// Fail to set modes this wide, as if out of memory.
         refuse_width: Option<u16>,
         audio_started: bool,
+    }
+
+    /// A framebuffer of packed pixels, as agon-hal's.
+    #[derive(Clone, Default)]
+    struct Framebuffer {
+        width: usize,
+        bpp: u8,
+        /// Words in a row.
+        stride: usize,
+        words: Vec<u32>,
+    }
+
+    impl Framebuffer {
+        fn new(width: u16, height: u16, bpp: u8) -> Self {
+            let width = usize::from(width);
+            let stride = (width * usize::from(bpp)).div_ceil(32);
+
+            Framebuffer {
+                width,
+                bpp,
+                stride,
+                words: vec![0; stride * usize::from(height)],
+            }
+        }
+
+        fn row(&mut self, y: u16) -> packed::Row<'_> {
+            packed::Row {
+                bpp: self.bpp,
+                words: &mut self.words[usize::from(y) * self.stride..][..self.stride],
+            }
+        }
+
+        fn get(&self, x: usize, y: usize) -> u8 {
+            packed::pixel(&self.words[y * self.stride..], self.bpp, x)
+        }
+
+        /// Every pixel value.
+        fn pixels(&self) -> impl Iterator<Item = u8> {
+            let height = self.words.len() / self.stride;
+            (0..height).flat_map(move |y| (0..self.width).map(move |x| self.get(x, y)))
+        }
     }
 
     impl TestHal {
@@ -1199,30 +1272,28 @@ pub(crate) mod tests {
 
         /// The colour of pixel `(x, y)` in the buffer being drawn.
         pub(crate) fn pixel(&self, x: u16, y: u16) -> Rgb222 {
-            let i = usize::from(y) * usize::from(self.fb_width) + usize::from(x);
-            self.colour(self.buffers[self.drawing][i])
+            self.colour(self.buffers[self.drawing].get(x.into(), y.into()))
         }
 
         /// Colours of the buffer being drawn.
         fn framebuffer(&self) -> Vec<Rgb222> {
             self.buffers[self.drawing]
-                .iter()
-                .map(|&p| self.colour(p))
+                .pixels()
+                .map(|p| self.colour(p))
                 .collect()
         }
 
         /// Colours of the buffer on screen.
         fn shown_framebuffer(&self) -> Vec<Rgb222> {
             self.buffers[self.shown()]
-                .iter()
-                .map(|&p| self.colour(p))
+                .pixels()
+                .map(|p| self.colour(p))
                 .collect()
         }
 
-        fn row(&mut self, y: u16) -> &mut [u8] {
-            let w = usize::from(self.fb_width);
-            let start = usize::from(y) * w;
-            &mut self.buffers[self.drawing][start..start + w]
+        /// Row `y` of the buffer being drawn.
+        fn row(&mut self, y: u16) -> packed::Row<'_> {
+            self.buffers[self.drawing].row(y)
         }
     }
 
@@ -1351,9 +1422,9 @@ pub(crate) mod tests {
             self.fb_width = mode.modeline.h_visible;
             self.fb_height = mode.modeline.v_visible;
 
-            let size = usize::from(self.fb_width) * usize::from(self.fb_height);
+            let bpp = video::bits_per_pixel(mode.info.colours);
             let count = if mode.double_buffered { 2 } else { 1 };
-            self.buffers = vec![vec![0; size]; count];
+            self.buffers = vec![Framebuffer::new(self.fb_width, self.fb_height, bpp); count];
             self.drawing = 0;
 
             self.hw_palette = if mode.info.colours < 64 {
@@ -1414,12 +1485,13 @@ pub(crate) mod tests {
                 return;
             }
 
+            let n = pixels.len().min(self.fb_width.saturating_sub(x).into());
             let row = self.row(y);
-            for (i, &p) in pixels.iter().enumerate() {
-                if let Some(d) = row.get_mut(usize::from(x) + i) {
-                    *d = p;
-                }
-            }
+            packed::write(row.words, row.bpp, x.into(), &pixels[..n]);
+        }
+
+        fn video_packed_row(&mut self, y: u16) -> Option<packed::Row<'_>> {
+            (y < self.fb_height && !self.spans_only).then(|| self.row(y))
         }
 
         fn video_read_span(&mut self, x: u16, y: u16, pixels: &mut [u8]) {
@@ -1427,12 +1499,9 @@ pub(crate) mod tests {
                 return;
             }
 
+            let n = pixels.len().min(self.fb_width.saturating_sub(x).into());
             let row = self.row(y);
-            for (i, p) in pixels.iter_mut().enumerate() {
-                if let Some(&s) = row.get(usize::from(x) + i) {
-                    *p = s;
-                }
-            }
+            packed::read(row.words, row.bpp, x.into(), &mut pixels[..n]);
         }
 
         fn video_fill_rect(&mut self, x: u16, y: u16, w: u16, h: u16, pixel: u8) {
@@ -1453,10 +1522,9 @@ pub(crate) mod tests {
                 "unclipped rect"
             );
 
-            for row in y..y + h {
-                for p in &mut self.row(row)[usize::from(x)..usize::from(x + w)] {
-                    *p ^= pixel;
-                }
+            for y in y..y + h {
+                let row = self.row(y);
+                packed::xor(row.words, row.bpp, x.into(), (x + w).into(), pixel);
             }
         }
 
@@ -1473,9 +1541,10 @@ pub(crate) mod tests {
 
             // As agon-hal: rotate the span, leaving the uncovered rows
             // holding what the move covered.
-            let w = usize::from(width);
+            let buffer = &mut self.buffers[self.drawing];
+            let w = buffer.stride;
             let (lo, hi) = (sy.min(dy), sy.max(dy) + h);
-            let span = &mut self.buffers[self.drawing][usize::from(lo) * w..usize::from(hi) * w];
+            let span = &mut buffer.words[usize::from(lo) * w..usize::from(hi) * w];
             let d = usize::from(sy.abs_diff(dy)) * w;
 
             if dy > sy {
@@ -1492,7 +1561,11 @@ pub(crate) mod tests {
             );
 
             let copy: Vec<Vec<u8>> = (sy..sy + h)
-                .map(|row| self.row(row)[usize::from(sx)..usize::from(sx + w)].to_vec())
+                .map(|y| {
+                    let mut line = vec![0; usize::from(w)];
+                    self.video_read_span(sx, y, &mut line);
+                    line
+                })
                 .collect();
 
             for (i, line) in copy.iter().enumerate() {
@@ -1623,11 +1696,133 @@ pub(crate) mod tests {
         assert!(!vdp.is_initialised());
     }
 
+    /// Bitmaps, sprites, tiles and floods are drawn straight into packed
+    /// rows if the HAL has them, and through spans if not: to the same
+    /// effect, sprite images made up in advance included.
+    #[test]
+    fn packed_rows_and_spans_draw_the_same() {
+        let w = |n: i16| n.to_le_bytes();
+        let at = |cmd: &[u8], x: i16, y: i16| [cmd, &w(x), &w(y)].concat();
+
+        for mode in [8, 9, 10, 11] {
+            // Two steps at a time, to compare as sprites come and go.
+            let mut steps: Vec<Vec<u8>> = vec![vec![22, mode, 23, 0, 0xC0, 0]];
+
+            // Stripes and boxes to draw over and flood round.
+            let mut v = Vec::new();
+            for i in 0..20i16 {
+                v.extend([18, 0, (i * 3 + 1) as u8]);
+                v.extend(at(&[25, 4], i * 17, i * 5));
+                v.extend(at(&[25, 101], i * 13 + 40, i * 11 + 9));
+            }
+            steps.push(v);
+
+            // Bitmaps 1 (RGBA8888, 13x11) and 2 (RGBA2222, 21x9), each
+            // with transparent pixels.
+            let mut v = vec![23, 27, 0, 1, 23, 27, 1, 13, 0, 11, 0];
+            for i in 0..13 * 11u32 {
+                let a = if i % 7 == 3 { 0 } else { 255 };
+                v.extend([(i * 5) as u8, (i * 11) as u8, (i * 29) as u8, a]);
+            }
+            v.extend([23, 0, 0xA0, 2, 0xFA, 0, 189, 0]);
+            v.extend((0..189u32).map(|i| if i % 11 < 3 { 5 } else { (i * 31) as u8 | 0x40 }));
+            v.extend([23, 27, 0, 2, 23, 27, 0x21, 21, 0, 9, 0, 1]);
+            for n in [1, 2] {
+                v.extend([23, 27, 0, n]);
+                for (x, y) in [
+                    (3, 5),
+                    (100, 50),
+                    (-6, 100),
+                    (311, 120),
+                    (50, -4),
+                    (77, 235),
+                ] {
+                    v.extend(at(&[23, 27, 3], x + i16::from(n), y));
+                }
+            }
+            steps.push(v);
+
+            // Sprites, overlapping, off the edges, one in XOR; moved a
+            // pixel at a time, drawn under, and recoloured.
+            let mut v = Vec::new();
+            for n in 0..6 {
+                v.extend([23, 27, 4, n, 23, 27, 5, 23, 27, 6, 1 + n % 2, 23, 27, 11]);
+                v.extend([23, 27, 18, if n == 4 { 3 } else { 0 }]);
+                v.extend(at(&[23, 27, 13], 60 * i16::from(n) + 7, 30));
+            }
+            v.extend([23, 27, 7, 6]);
+            steps.push(v);
+            for i in 0..9i16 {
+                let mut v = vec![23, 27, 4, (i % 6) as u8];
+                v.extend(at(&[23, 27, 13], 60 * i - 5, 28 + i));
+                v.extend([23, 27, 4, 1]);
+                v.extend(at(&[23, 27, 14], 1, 0));
+                v.extend([23, 27, 15]);
+                if i == 4 {
+                    v.extend(at(&[25, 69], 63, 33));
+                    v.extend([19, 1, 255, 0, 255, 0]);
+                }
+                if i == 6 {
+                    // Reverse bitmap 1's bytes in place.
+                    v.extend([23, 0, 0xA0, 1, 0xFA, 24, 0]);
+                }
+                steps.push(v);
+            }
+            steps.push(vec![23, 27, 17]);
+
+            // Floods: over the background, over what that filled, and up to
+            // a colour; then lines.
+            for (k, fg, bg) in [(133, 5, 0), (133, 2, 5), (141, 7, 0)] {
+                let colours = [18, 0, fg, 18, 0, bg | 128];
+                steps.push([&colours[..], &at(&[25, k], 300, 10)].concat());
+            }
+            let mut v = vec![18, 0, 2, 18, 0, 7 | 128];
+            for (k, x, y) in [(77, 300, 12), (93, 30, 30), (109, 200, 41), (125, 9, 57)] {
+                v.extend(at(&[25, k], x, y));
+            }
+            steps.push(v);
+
+            // Tiles, and a layer scrolled by pixels, in a viewport too.
+            let mut v = vec![23, 0, 0xF8, 0, 3, 1, 0, 23, 0, 0xC2, 0, 0, 0, 0, 0];
+            v.extend([23, 0, 0xC2, 1, 0, 1]);
+            v.extend((0..64u8).map(|i| if i % 9 == 4 { 0 } else { i | 0xC0 }));
+            v.extend([23, 0, 0xC2, 6, 0, 1, 0, 9, 9, 3, 2, 1]);
+            v.extend([23, 0, 0xC2, 0x10, 0, 0, 0, 0, 23, 0, 0xC2, 0x18, 0, 2, 0, 0]);
+            for i in 0..=255u8 {
+                v.extend([23, 0, 0xC2, 0x11, 0, i % 32, i / 8, i % 2, i % 4]);
+            }
+            steps.push(v);
+            for (ox, oy) in [(0, 0), (3, 5), (4, 0), (7, 7)] {
+                steps.push(vec![
+                    23, 0, 0xC2, 0x1A, 0, 30, 1, ox, oy, 23, 0, 0xC2, 0x1E, 0,
+                ]);
+            }
+            let mut v = [&[24][..], &w(33), &w(200), &w(290), &w(17)].concat();
+            v.extend([16, 23, 0, 0xC2, 0x1D, 0]);
+            steps.push(v);
+
+            let mut packed = booted_vdp(&[]);
+            let mut spans = booted_vdp(&[]);
+            spans.hal().spans_only = true;
+            let mut last = Vec::new();
+
+            for (i, step) in steps.iter().enumerate() {
+                packed.write_vdu(step);
+                spans.write_vdu(step);
+
+                let screen = packed.hal().framebuffer();
+                assert!(screen == spans.hal().framebuffer(), "mode {mode}, step {i}");
+                assert!(screen != last, "mode {mode}, step {i} drew nothing");
+                last = screen;
+            }
+        }
+    }
+
     #[test]
     fn boot_sets_mode_0_clears_and_prints_banner() {
         let mut vdp: RustyVdp<TestHal> = RustyVdp::new();
         vdp.hal().video_set_mode(&VideoMode::MODE_0).unwrap();
-        vdp.hal().buffers[0].fill(0x0f);
+        vdp.hal().buffers[0].words.fill(0x0f0f_0f0f);
         vdp.boot();
 
         assert_eq!(vdp.hal().mode, Some(VideoMode::MODE_0));
@@ -1943,14 +2138,14 @@ pub(crate) mod tests {
 
         // White on black: logical 15 % 4 = 3.
         vdp.write_vdu(b"H");
-        assert_eq!(vdp.hal().buffers[0][1], 3);
+        assert_eq!(vdp.hal().buffers[0].get(1, 0), 3);
         assert_eq!(vdp.hal().pixel(1, 0), Rgb222::WHITE);
 
         // Colours wrap: 17, 5 is logical 1 (red), 17, 134 background 2.
         vdp.write_vdu(&[17, 5, 17, 134, b'H']);
         assert_eq!(vdp.text().fg_index, 1);
-        assert_eq!(vdp.hal().buffers[0][8 + 1], 1);
-        assert_eq!(vdp.hal().buffers[0][8], 2);
+        assert_eq!(vdp.hal().buffers[0].get(8 + 1, 0), 1);
+        assert_eq!(vdp.hal().buffers[0].get(8, 0), 2);
 
         // A colour not in the palette is drawn in the nearest one: green
         // (VDU 19 to it) on yellow.

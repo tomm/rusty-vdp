@@ -32,6 +32,8 @@ pub struct Palette {
     hardware: [Rgb222; 16],
     /// [`Rgb222::bits`] to pixel value.
     to_pixel: [u8; 64],
+    /// The same, by a bitmap's colour bits, `0b00BBGGRR`.
+    bbggrr_to_pixel: [u8; 64],
 }
 
 impl Palette {
@@ -43,6 +45,7 @@ impl Palette {
             logical: [Rgb222::BLACK; 64],
             hardware: [Rgb222::BLACK; 16],
             to_pixel: [0; 64],
+            bbggrr_to_pixel: [0; 64],
         };
 
         p.restore();
@@ -127,6 +130,12 @@ impl Palette {
         self.to_pixel[usize::from(colour.bits())]
     }
 
+    /// The pixel value that draws each colour, by its bits in bitmaps
+    /// (`0b00BBGGRR`): kept made up, as every bitmap drawn needs it.
+    pub(crate) fn bitmap_pixels(&self) -> &[u8; 64] {
+        &self.bbggrr_to_pixel
+    }
+
     /// The colour a pixel value shows.
     pub fn pixel_colour(&self, pixel: u8) -> Rgb222 {
         if self.is_paletted() {
@@ -145,9 +154,20 @@ impl Palette {
             .unwrap_or(0) as u8
     }
 
+    /// Work out the pixel value for every colour.
+    fn update_lookup(&mut self) {
+        self.update_nearest();
+
+        for (i, p) in self.bbggrr_to_pixel.iter_mut().enumerate() {
+            let v = i as u8;
+            let colour = Rgb222::from_levels(v & 3, (v >> 2) & 3, (v >> 4) & 3);
+            *p = self.to_pixel[usize::from(colour.bits())];
+        }
+    }
+
     /// FabGL's `updateRGB2PaletteLUT`: for each colour, the hardware palette
     /// entry nearest in HSV, ties going to the higher index unless exact.
-    fn update_lookup(&mut self) {
+    fn update_nearest(&mut self) {
         if !self.is_paletted() {
             for (i, p) in self.to_pixel.iter_mut().enumerate() {
                 *p = i as u8;

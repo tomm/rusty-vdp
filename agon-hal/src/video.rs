@@ -162,44 +162,58 @@ pub struct VgaPins {
 struct Frame {
     /// Bytes per row.
     stride: usize,
+    /// Words each row takes, to the next whole one.
+    words: usize,
     /// Start of each row, a permutation of the rows in `_chunks`. Atomic so
     /// that the interrupt handler, reading it on the other core, only ever
     /// sees whole pointers to rows. Boxed: `Shared` points at it.
     rows: InternalBox<[AtomicPtr<u8>]>,
-    /// The memory the rows are in.
-    _chunks: Vec<CapsBuffer<u8>>,
+    /// The memory the rows are in: words, so that rows can be drawn into as
+    /// words ([`Frame::words_mut`]).
+    _chunks: Vec<CapsBuffer<u32>>,
 }
 
 impl Frame {
     fn new(stride: usize, height: usize) -> Option<Frame> {
-        let rows_per_chunk = (CHUNK_BYTES / stride).clamp(1, height);
+        let words = stride.div_ceil(4);
+        let rows_per_chunk = (CHUNK_BYTES / (4 * words)).clamp(1, height);
         let mut chunks = Vec::new();
         let mut rows = Vec::with_capacity(height);
 
         while rows.len() < height {
             let n = rows_per_chunk.min(height - rows.len());
-            let mut chunk = CapsBuffer::<u8>::internal(n * stride)?;
+            let mut chunk = CapsBuffer::<u32>::internal(n * words)?;
             let base = chunk.as_mut_ptr();
 
             // SAFETY: each row is within the chunk.
-            rows.extend((0..n).map(|i| unsafe { base.add(i * stride) }));
+            rows.extend((0..n).map(|i| unsafe { base.add(i * words).cast() }));
             chunks.push(chunk);
         }
 
         Some(Frame {
             stride,
+            words,
             rows: InternalBox::from_fn(height, |y| AtomicPtr::new(rows[y]))?,
             _chunks: chunks,
         })
     }
 
-    fn row(&self, y: usize) -> &[u8] {
-        // SAFETY: every row pointer is to `stride` bytes of `_chunks`.
-        unsafe { slice::from_raw_parts(self.rows[y].load(Ordering::Relaxed), self.stride) }
+    /// Row `y` as words, little-endian.
+    fn words(&self, y: usize) -> &[u32] {
+        // SAFETY: every row pointer is to `words` words of `_chunks`.
+        unsafe { slice::from_raw_parts(self.rows[y].load(Ordering::Relaxed).cast(), self.words) }
+    }
+
+    fn words_mut(&mut self, y: usize) -> &mut [u32] {
+        // SAFETY: as words; and as row_mut.
+        unsafe {
+            slice::from_raw_parts_mut(self.rows[y].load(Ordering::Relaxed).cast(), self.words)
+        }
     }
 
     fn row_mut(&mut self, y: usize) -> &mut [u8] {
-        // SAFETY: as row; the rows are distinct, and `&mut self` excludes
+        // SAFETY: every row pointer is to at least `stride` bytes of
+        // `_chunks`; the rows are distinct, and `&mut self` excludes
         // other borrows of them (the interrupt handler only reads).
         unsafe { slice::from_raw_parts_mut(self.rows[y].load(Ordering::Relaxed), self.stride) }
     }
@@ -984,15 +998,12 @@ impl Video {
 
         if let Some((x, y, w, _)) = clip_rect(s.width, s.height, x, y, len, 1) {
             let bpp = s.bpp;
-            let row = s.frame().row_mut(usize::from(y));
-            let x = usize::from(x);
+            let (x, w) = (usize::from(x), usize::from(w));
 
             if bpp == 8 {
-                row[x..x + usize::from(w)].copy_from_slice(&pixels[..usize::from(w)]);
+                s.frame().row_mut(usize::from(y))[x..x + w].copy_from_slice(&pixels[..w]);
             } else {
-                for (i, &p) in pixels[..usize::from(w)].iter().enumerate() {
-                    packed::put(row, bpp, x + i, p);
-                }
+                packed::write(s.frame().words_mut(usize::from(y)), bpp, x, &pixels[..w]);
             }
         }
     }
@@ -1006,17 +1017,57 @@ impl Video {
 
         if let Some((x, y, w, _)) = clip_rect(s.width, s.height, x, y, len, 1) {
             let bpp = s.bpp;
-            let row = s.frame().row(usize::from(y));
-            let x = usize::from(x);
+            let (x, w) = (usize::from(x), usize::from(w));
 
             if bpp == 8 {
-                pixels[..usize::from(w)].copy_from_slice(&row[x..x + usize::from(w)]);
+                pixels[..w].copy_from_slice(&s.frame().row_mut(usize::from(y))[x..x + w]);
             } else {
-                for (i, p) in pixels[..usize::from(w)].iter_mut().enumerate() {
-                    *p = packed::get(row, bpp, x + i);
-                }
+                packed::read(s.frame().words(usize::from(y)), bpp, x, &mut pixels[..w]);
             }
         }
+    }
+
+    /// Row `y` of the framebuffer being drawn into, if it is on screen.
+    #[inline]
+    pub fn packed_row(&mut self, y: u16) -> Option<packed::Row<'_>> {
+        let s = self.scanout.as_mut()?;
+        if y >= s.height {
+            return None;
+        }
+
+        Some(packed::Row {
+            bpp: s.bpp,
+            words: s.frames[s.drawing].words_mut(usize::from(y)),
+        })
+    }
+
+    /// Call `f` with each of `rows` of the framebuffer being drawn into;
+    /// `false` if they are not all on screen.
+    #[inline]
+    pub fn packed_rows(
+        &mut self,
+        rows: core::ops::Range<u16>,
+        mut f: impl FnMut(packed::Row<'_>),
+    ) -> bool {
+        let Some(s) = self.scanout.as_mut() else {
+            return false;
+        };
+
+        let bpp = s.bpp;
+        let frame = s.frame();
+        let words = frame.words;
+        let Some(rows) = frame.rows.get(usize::from(rows.start)..usize::from(rows.end)) else {
+            return false;
+        };
+
+        for row in rows {
+            // SAFETY: as Frame::words_mut; one row at a time.
+            let words =
+                unsafe { slice::from_raw_parts_mut(row.load(Ordering::Relaxed).cast(), words) };
+            f(packed::Row { bpp, words });
+        }
+
+        true
     }
 
     pub fn fill_rect(&mut self, x: u16, y: u16, w: u16, h: u16, pixel: u8) {
@@ -1032,7 +1083,7 @@ impl Video {
         let (x0, x1) = (usize::from(x), usize::from(x + w));
 
         for row in usize::from(y)..usize::from(y + h) {
-            packed::fill(s.frame().row_mut(row), bpp, x0, x1, pixel);
+            packed::fill(s.frame().words_mut(row), bpp, x0, x1, pixel);
         }
     }
 
@@ -1049,7 +1100,7 @@ impl Video {
         let (x0, x1) = (usize::from(x), usize::from(x + w));
 
         for row in usize::from(y)..usize::from(y + h) {
-            packed::xor(s.frame().row_mut(row), bpp, x0, x1, pixel);
+            packed::xor(s.frame().words_mut(row), bpp, x0, x1, pixel);
         }
     }
 

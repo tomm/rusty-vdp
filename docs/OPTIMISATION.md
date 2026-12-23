@@ -7,7 +7,10 @@ What is left to do on drawing and command speed, and how to measure it.
 vdpbench on an Agon Light 2 (`agon-tools/vdpbench_results_rustyvdp.txt`):
 overall **2045.7**, against 1068.1 for agon-vdp 2.16.0
 (`agon-tools/vdpbench_results_platformvdp2.16.0.txt`). Most tests now beat
-agon-vdp. The exceptions are listed under "Outstanding" below.
+agon-vdp. The five that did not (ellipse outlines, flood fill, sprites, the
+tile layer, and 16x16 bitmaps in modes 9 and 10) have been worked on since,
+and measured with `make bench-probe` but not with vdpbench: the results
+file predates that. See "Drawing in packed words" below.
 
 Done so far, in order of effect:
 
@@ -21,8 +24,12 @@ Done so far, in order of effect:
   - A linker script can't do it either: `INSERT` only works against ld's
     default script, which ESP-IDF replaces.
   - Each build writes what was moved to `agon-hal/target/iram-hot.txt`.
-  - **About 12 KB of IRAM is left** (`_iram_end` is about 0x4009d100; the
-    region ends at 0x400a0000). Whatever is left goes to the heap.
+  - **About 10 KB of IRAM is left** (`_iram_end` is about 0x4009d7f0; the
+    region ends at 0x400a0000). Whatever is left goes to the heap. Keep at
+    least 8 KB free.
+  - A line of `iram_hot.txt` starting with `!` leaves out functions other
+    lines match: those seldom called, and those that run for milliseconds
+    in small loops (floods, the tile layer).
 - **Fewer clock reads.** `Instant::now()` costs about 1.9 us on the ESP32.
   - `read_serial` and `process_next` skip it when a byte is already
     buffered (`Hal::serial_ready`).
@@ -33,10 +40,26 @@ Done so far, in order of effect:
   - lines step without division;
   - lines and outlines are painted as spans (`paint_points`);
   - sheared-ellipse row ends are worked out exactly in integers;
-  - fills read whole rows;
+  - sheared ellipse outlines are painted row by row, without a list of
+    points to sort;
   - colour bitmaps use a lookup table in PAINT_SET;
   - rectangle copy and move use the HAL's packed `video_copy_rect`, which
     shifts whole bytes when the pixels are not aligned.
+- **Drawing in packed words.** `Hal::video_packed_row` and
+  `video_packed_rows` lend the framebuffer's own rows, as 32-bit words
+  (`vdp-core/src/packed.rs`), so nothing is unpacked to a byte per pixel
+  and packed again.
+  - 32 bits because of the PSRAM cache workaround: GCC and LLVM put `memw`
+    instructions after every 8 and 16-bit store, and between a 32-bit
+    store and a load that follows. So loops store whole words, and keep
+    few enough variables that none are spilled to the stack.
+  - Flood fills test a word at a time for a run's end.
+  - Sprites save and restore whole words. From the second time in a row
+    that a sprite's bitmap is shown, it is drawn from a copy made up as
+    the screen's pixels (`Images` in `sprites.rs`, 16 KB at most).
+  - The tile layer is drawn straight from the map's cells and tiles made
+    up as the screen's pixels. Its RGBA2222 buffer is rendered only if a
+    tile it shows changes before it is drawn again.
 - **Serial:** buffered VDPSerial bytes are handed over without polling the
   keyboard or mouse.
 - **Scrolling:** full-width scrolls rotate the row pointers.
@@ -65,52 +88,42 @@ Done so far, in order of effect:
 
 Rough order of value. Figures are vdpbench, ops/s, mode 11 / mode 8.
 
-1. **Sprites in 8 bpp** (707 against agon-vdp's 3246) and the **tile
-   layer in 8 bpp** (23 against 94). In 1 bpp we are level or ahead, so
-   the cost is something agon-vdp avoids at 8 bpp. Look at:
-   - `show_sprites` and `hide_sprites` (`vdp-core/src/sprites.rs`):
-     save and restore go through `video_read_span` and `video_write_span`
-     a row at a time, allocating a `Vec` per sprite on every show;
-   - `draw_bitmap_data`'s per-row `read_span` and `write_span`;
-   - a whole-byte fast path in agon-hal for 8 bpp spans (`packed::get`
-     and `put` per pixel today).
+1. **Run vdpbench** for the work on drawing in packed words. In
+   `make bench-probe` the overall score went from 2475 (rev6) to 4268
+   (rev7); sprites from 771 to 3818 ops/s in mode 8, and the tile layer
+   from 23 to 193. The probe leaves out VDPSerial, so it can't be compared
+   directly with agon-vdp's vdpbench figures: sprites (agon-vdp: 3246) are
+   too close to call.
+
+   Slower in rev7 than in rev6: CLS and CLG in modes 9 and 8 (9 to 14%),
+   and scrolling by 1 pixel (5 to 11%). Scrolling had already dropped from
+   28907 to 19314 ops/s between the probe of 2026-12-11 and rev6.
 
    **Constraint:** keep sprite behaviour exactly as agon-vdp: drawn into
    the framebuffer and saved and restored around drawing, not overlaid at
    scan-out.
-2. **Flood fill** (21 / 26 against 52 / 65). `RowCache` already reads a
-   row at a time, but `fills` still tests one pixel per call and each
-   span is painted separately. Scan the cached row in a tight loop for
-   the run's end, and keep vdp-gl's span-stack order: the emu-graphics
-   flood cases check it.
-3. **Ellipse outlines** (1014 / 996 against 1395 / 1447; filled ellipses
-   already win). `draw_sheared_ellipse` collects every outline point into
-   a `Vec`, sorts it and removes duplicates before `paint_points`. Walk
-   the rows in order instead, with the row ends from `sheared_row_ends`,
-   painting each row's left and right runs between neighbouring rows'
-   ends. Keep the f64 fallback for large or odd sizes, and the
-   `sheared_row_ends_match_floating_point` test.
-4. **Argument parsing**, about 0.45 us per byte (`write_vdu PLOT 4
+2. **Argument parsing**, about 0.45 us per byte (`write_vdu PLOT 4
    (move)` 4.6 us against `plot 4` 0.9 us). Each byte goes through
    `read_byte_t`, `read_arg_t`, `VecDeque::pop_front` and `push_echo`.
    A bulk read of fixed-size arguments, as `read_args` does for buffers,
    would help every command.
-5. **Clock reads that remain.** `process_next` still reads the clock once
+3. **Clock reads that remain.** `process_next` still reads the clock once
    per command for its deadlines. `Instant::now` goes through std, then
    newlib's `clock_gettime` (in flash), then `esp_timer`. A HAL clock
    reading `esp_timer_get_time` directly, or skipping the deadlines while
    bytes are buffered, would save about 1.5 us per command. Vsync
    callbacks must still run, so `vsync_deadline` can't simply be skipped.
-6. **Text glyphs.** Text is ahead of agon-vdp but is the next largest
+4. **Text glyphs.** Text is ahead of agon-vdp but is the next largest
    per-command cost. `draw_glyph` and `plot_char` (`vdp-core/src/text.rs`)
    expand bits one pixel at a time. A lookup table from a glyph byte to
    packed pixels would write whole bytes when the glyph is byte-aligned.
-7. **IRAM budget.** About 12 KB is free. Candidates, if probes show
-   misses: `with_active_cursor` closures (text), `draw_glyph`, `arcs`,
-   `fill_row_scan` and the sprites module. Check `target/iram-hot.txt`
-   after renaming any function listed in `iram_hot.txt`: a glob that
-   matches nothing fails silently, and the function goes back to flash.
-8. **opt-level.** With the hot path in IRAM, opt-level 2 or 3 for
+5. **IRAM budget.** About 10 KB is free, 8 KB of it to be kept.
+   Candidates, if probes show misses: `with_active_cursor` closures
+   (text), `draw_glyph`, `arcs` and `fill_row_scan`. Check
+   `target/iram-hot.txt` after renaming any function listed in
+   `iram_hot.txt`: a glob that matches nothing fails silently, and the
+   function goes back to flash.
+6. **opt-level.** With the hot path in IRAM, opt-level 2 or 3 for
    rusty-vdp alone may now be worth trying, but the firmware was too
    large at opt-level 2. Per-function `#[optimize(speed)]` isn't stable;
    an alternative is to move more code out of the image.

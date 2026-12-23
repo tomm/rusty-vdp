@@ -44,11 +44,13 @@ def sections(path):
 
 def main():
     args = sys.argv[1:]
-    globs = []
+    globs, excluded = [], []
     with open(os.path.join(HERE, "iram_hot.txt")) as f:
         for line in f:
             line = line.strip()
-            if line and not line.startswith("#"):
+            if line.startswith("!"):
+                excluded.append(line[1:])
+            elif line and not line.startswith("#"):
                 globs.append(line)
     linker = None
     if "--ldproxy-linker" in args:
@@ -65,7 +67,8 @@ def main():
             for prefix, new in ((".text.", "{}"), (".literal.", "{}.literal")):
                 if name.startswith(prefix):
                     sym = name[len(prefix) :]
-                    if any(fnmatch.fnmatchcase(sym, g) for g in globs):
+                    matches = lambda globs: any(fnmatch.fnmatchcase(sym, g) for g in globs)
+                    if matches(globs) and not matches(excluded):
                         renames.append((name, ".iram1." + new.format(sym)))
                         report.append((size, name))
         if renames:

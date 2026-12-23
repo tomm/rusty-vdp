@@ -11,7 +11,8 @@ use crate::draw::{PAINT_SET, Pen};
 use crate::matrix;
 use crate::text::Rect;
 use crate::video::Rgb222;
-use crate::{Hal, RustyVdp, graphics_log};
+use crate::{Hal, RustyVdp, graphics_log, packed};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 /// Buffer ID of bitmap 0, for the 8-bit bitmap IDs of `VDU 23, 27, 0`
 /// (agon-vdp's `BUFFERED_BITMAP_BASEID`).
@@ -156,6 +157,46 @@ impl Bitmap {
             }
             Format::Native => Source::Raw(byte(x)),
         }
+    }
+}
+
+/// The pixel to draw for an RGBA2222 one, `None` if it is transparent;
+/// `lut` is [`crate::palette::Palette::bitmap_pixels`].
+#[inline(always)]
+pub(crate) fn pixel_2222(lut: &[u8; 64], v: u8) -> Option<u8> {
+    (v & 0xc0 != 0).then(|| lut[usize::from(v & 0x3f)])
+}
+
+/// As [`pixel_2222`], for the four bytes of an RGBA8888 one.
+#[inline(always)]
+fn pixel_8888(lut: &[u8; 64], [r, g, b, a]: &[AtomicU8; 4]) -> Option<u8> {
+    (a.load(Relaxed) != 0).then(|| {
+        let (r, g, b) = (r.load(Relaxed), g.load(Relaxed), b.load(Relaxed));
+        lut[usize::from(r >> 6 | (g >> 6) << 2 | (b >> 6) << 4)]
+    })
+}
+
+impl Bitmap {
+    /// Whether its pixels are colours: not a mask or native.
+    pub(crate) fn has_colours(&self) -> bool {
+        matches!(self.format, Format::Rgba2222 | Format::Rgba8888)
+    }
+
+    /// A colour bitmap made up as packed pixels, of the values `lut` gives
+    /// ([`crate::palette::Palette::bitmap_pixels`]).
+    pub(crate) fn packed_image(&self, bpp: u8, lut: &[u8; 64]) -> packed::Image {
+        let (w, h) = (usize::from(self.width), usize::from(self.height));
+        let pixels = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| match self.pixel(x, y) {
+                Source::Colour(c) => {
+                    let (r, g, b) = c.levels();
+                    Some(lut[usize::from(b << 4 | g << 2 | r)])
+                }
+                _ => None,
+            });
+
+        packed::Image::new(bpp, w, pixels)
     }
 }
 
@@ -441,6 +482,13 @@ impl<H: Hal> RustyVdp<H> {
             return;
         };
 
+        // Plain plotting of colour bitmaps: each opaque pixel becomes the
+        // pixel value for its colour (Pen::apply in PAINT_SET).
+        let plain = pen.paint == PAINT_SET && !paint.solid && bitmap.has_colours();
+        if plain && self.draw_bitmap_packed(bitmap, x, y, vis) {
+            return;
+        }
+
         let colours = self.palette.colours();
         let native = bitmap.format == Format::Native;
 
@@ -454,13 +502,7 @@ impl<H: Hal> RustyVdp<H> {
         let skip = (vis.x1 - start) as usize;
         let mut row = vec![0u8; (vis.x2 - start + 1) as usize];
 
-        // Plain plotting of colour bitmaps: each opaque pixel becomes the
-        // pixel value for its colour (Pen::apply in PAINT_SET), looked up
-        // by its colour bits, BBGGRR in both formats.
-        let colour_lut: Option<[u8; 64]> = (pen.paint == PAINT_SET
-            && !paint.solid
-            && matches!(bitmap.format, Format::Rgba2222 | Format::Rgba8888))
-        .then(|| core::array::from_fn(|v| self.palette.pixel(from_bbggrr(v as u8))));
+        let colour_lut = plain.then(|| *self.palette.bitmap_pixels());
         let row_bytes = bitmap.format.row_bytes(bitmap.width);
 
         for dy in vis.y1..=vis.y2 {
@@ -508,6 +550,39 @@ impl<H: Hal> RustyVdp<H> {
 
             self.hal.video_write_span(start as u16, dy as u16, &row);
         }
+    }
+
+    /// Draw the part `vis` (on screen) of a colour bitmap at `(x, y)`
+    /// straight into the framebuffer, in PAINT_SET. `false`, having drawn
+    /// nothing, if the HAL has no packed rows, or the block is too short.
+    fn draw_bitmap_packed(&mut self, bitmap: &Bitmap, x: i32, y: i32, vis: Rect) -> bool {
+        let row_bytes = bitmap.format.row_bytes(bitmap.width);
+        let pixel_bytes = bitmap.format.row_bytes(1);
+        let (sx, sy) = ((vis.x1 - x) as usize, (vis.y1 - y) as usize);
+        let (w, h) = (vis.width() as usize, vis.height() as usize);
+
+        let Some(data) = bitmap.data.slice(sy * row_bytes..(sy + h) * row_bytes) else {
+            return false;
+        };
+
+        let lut = self.palette.bitmap_pixels();
+        let mut rows = data.chunks_exact(row_bytes);
+        let at = vis.x1 as usize;
+
+        self.hal
+            .video_packed_rows(vis.y1 as u16..vis.y2 as u16 + 1, |row| {
+                let Some(src) = rows.next() else { return };
+                let src = &src[sx * pixel_bytes..(sx + w) * pixel_bytes];
+
+                if pixel_bytes == 1 {
+                    packed::draw(row.words, row.bpp, at, src, |b| {
+                        pixel_2222(lut, b.load(Relaxed))
+                    });
+                } else {
+                    let (src, _) = src.as_chunks::<4>();
+                    packed::draw(row.words, row.bpp, at, src, |p| pixel_8888(lut, p));
+                }
+            })
     }
 
     /// One row of a colour bitmap (`row.len()` pixels from `sx`, its bytes

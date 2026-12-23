@@ -8,7 +8,7 @@
 
 use crate::text::Rect;
 use crate::video::Rgb222;
-use crate::{Hal, RustyVdp};
+use crate::{Hal, RustyVdp, packed};
 
 /// GCOL plotting modes (FabGL's `PaintMode`).
 pub(crate) const PAINT_SET: u8 = 0;
@@ -274,6 +274,24 @@ fn ellipse_quadrant(rx: i32, ry: i32) -> Vec<(i32, i32, bool)> {
 /// point never lands on the other side: both ways give the same ends.
 fn sheared_row_ends(a: i32, b: i32, shear: i32, dy: i32) -> (i32, i32) {
     const LIMIT: i32 = 1 << 13;
+    // Most ellipses fit in 32 bits, which the ESP32 can divide.
+    if (0..=LIMIT).contains(&a)
+        && (1..=LIMIT).contains(&b)
+        && (-LIMIT..=LIMIT).contains(&shear)
+        && dy.abs() <= b
+        && a * b < 1 << 15
+    {
+        let m4 = 4 * (a * a) as u32 * (b * b - dy * dy) as u32;
+        let s_floor = m4.isqrt();
+        let s_ceil = s_floor + u32::from(s_floor * s_floor != m4);
+        let (p, q) = (b - 2 * shear * dy, 2 * b);
+
+        return (
+            (p - s_ceil as i32).div_euclid(q),
+            (p + s_floor as i32).div_euclid(q),
+        );
+    }
+
     if (0..=LIMIT).contains(&a)
         && (1..=LIMIT).contains(&b)
         && (-LIMIT..=LIMIT).contains(&shear)
@@ -301,37 +319,149 @@ fn sheared_row_ends(a: i32, b: i32, shear: i32, dy: i32) -> (i32, i32) {
     )
 }
 
-/// The screen's pixel values, read a whole row at a time, for fills that
-/// test pixel after pixel.
-#[derive(Default)]
-struct RowCache {
-    /// The row held, if any, and its pixels across the screen.
+/// Rows of the screen, as packed pixels, for fills to look along: the
+/// framebuffer's own, if the HAL has them ([`Hal::video_packed_row`]), or
+/// a copy.
+struct Rows {
+    /// The HAL has them.
+    direct: bool,
+    /// The row copied, if any, and its pixels at 8 bits each.
     y: Option<i32>,
-    pixels: Vec<u8>,
+    copy: Vec<u32>,
+    /// Which pixels to fill: those that are `pixel` or (`until`) those that
+    /// are not.
+    pixel: u8,
+    until: bool,
 }
 
-impl RowCache {
-    /// The pixel value at `(x, y)`, if it is on screen.
-    fn pixel<H: Hal>(&mut self, vdp: &mut RustyVdp<H>, x: i32, y: i32) -> Option<u8> {
-        let s = vdp.screen_rect();
-        if x < s.x1 || x > s.x2 || y < s.y1 || y > s.y2 {
-            return None;
+impl Rows {
+    fn new<H: Hal>(vdp: &mut RustyVdp<H>, pixel: u8, until: bool) -> Self {
+        Rows {
+            direct: vdp.hal.video_packed_row(0).is_some(),
+            y: None,
+            copy: Vec::new(),
+            pixel,
+            until,
+        }
+    }
+
+    /// Row `y`, which must be on screen: its bits per pixel, and words.
+    fn row<'a, H: Hal>(&'a mut self, vdp: &'a mut RustyVdp<H>, y: i32) -> (u8, &'a [u32]) {
+        if self.direct {
+            let row = vdp.hal.video_packed_row(y as u16);
+            return row.map_or((8, &[]), |row| (row.bpp, row.words));
         }
 
         if self.y != Some(y) {
-            self.pixels.resize(s.width() as usize, 0);
-            vdp.hal.video_read_span(0, y as u16, &mut self.pixels);
+            let mut pixels = vec![0; vdp.screen_rect().width() as usize];
+            vdp.hal.video_read_span(0, y as u16, &mut pixels);
+
+            self.copy.resize(packed::words(8, 0, pixels.len()).len(), 0);
+            packed::write(&mut self.copy, 8, 0, &pixels);
             self.y = Some(y);
         }
 
-        Some(self.pixels[x as usize])
+        (8, &self.copy)
     }
 
-    /// Row `y` has been painted: read it again when next asked.
+    /// Row `y` has been painted: copy it again when next asked.
     fn forget(&mut self, y: i32) {
         if self.y == Some(y) {
             self.y = None;
         }
+    }
+
+    /// Whether the pixel at `(x, y)` is to be filled.
+    fn fills<H: Hal>(&mut self, vdp: &mut RustyVdp<H>, x: i32, y: i32) -> bool {
+        let (pixel, until) = (self.pixel, self.until);
+        let (bpp, words) = self.row(vdp, y);
+        (packed::pixel(words, bpp, x as usize) == pixel) != until
+    }
+
+    /// The first `x` from `x` to `end` on row `y` that is not to be filled
+    /// (or, if not `filled`, is), or `end + 1`.
+    fn right<H: Hal>(
+        &mut self,
+        vdp: &mut RustyVdp<H>,
+        (x, y): (i32, i32),
+        end: i32,
+        filled: bool,
+    ) -> i32 {
+        if x > end {
+            return x;
+        }
+
+        let (pixel, same) = (self.pixel, filled != self.until);
+        let (bpp, words) = self.row(vdp, y);
+        packed::scan_right(words, bpp, x as usize, end as usize, pixel, same) as i32
+    }
+
+    /// The last `x` of the run to be filled going left from `x` on row
+    /// `y`, which is taken to be filled itself, to `end` at most.
+    fn left<H: Hal>(&mut self, vdp: &mut RustyVdp<H>, (x, y): (i32, i32), end: i32) -> i32 {
+        if x <= end {
+            return x;
+        }
+
+        let (pixel, same) = (self.pixel, !self.until);
+        let (bpp, words) = self.row(vdp, y);
+        packed::scan_left(words, bpp, x as usize, end as usize, pixel, same) as i32
+    }
+}
+
+/// Visit the rows of a sheared ellipse ([`RustyVdp::draw_sheared_ellipse`])
+/// that are in `rows` (from its centre): `f(dy, left, right)`, with the
+/// first and last pixel of the row's left and of its right side. Each side
+/// is its end, and what it draws towards the ends on the rows above and
+/// below; they may overlap.
+fn sheared_rows(
+    (a, b, shear): (i32, i32, i32),
+    rows: core::ops::RangeInclusive<i32>,
+    fill: bool,
+    mut f: impl FnMut(i32, (i32, i32), (i32, i32)),
+) {
+    let (first, last) = ((*rows.start()).max(-b), (*rows.end()).min(b));
+    if first > last {
+        return;
+    }
+
+    let ends = |dy: i32| (dy.abs() <= b).then(|| sheared_row_ends(a, b, shear, dy));
+
+    // Row `dy`'s side, whose end is `end`, drawn towards `next`, that of a
+    // neighbour: half the pixels between, the odd one going to the inner
+    // row of the two.
+    let extend = |side: &mut (i32, i32), end: i32, next: i32, inner: bool| {
+        let gap = (next - end).abs();
+        let n = if inner { gap / 2 } else { (gap - 1).max(0) / 2 };
+        if next < end {
+            side.0 = side.0.min(end - n);
+        } else {
+            side.1 = side.1.max(end + n);
+        }
+    };
+
+    let mut above = ends(first - 1);
+    let mut here = sheared_row_ends(a, b, shear, first);
+
+    for dy in first..=last {
+        let below = ends(dy + 1);
+        let (mut left, mut right) = ((here.0, here.0), (here.1, here.1));
+
+        // An outline leaves out the pixels between rows 0 and 1.
+        if let Some(e) = above.filter(|_| fill || dy != 1) {
+            extend(&mut left, here.0, e.0, dy <= 0);
+            extend(&mut right, here.1, e.1, dy <= 0);
+        }
+        if let Some(e) = below.filter(|_| fill || dy != 0) {
+            extend(&mut left, here.0, e.0, dy >= 0);
+            extend(&mut right, here.1, e.1, dy >= 0);
+        }
+
+        f(dy, left, right);
+
+        let Some(next) = below else { break };
+        above = Some(here);
+        here = next;
     }
 }
 
@@ -637,71 +767,21 @@ impl<H: Hal> RustyVdp<H> {
             return;
         }
 
-        let ends: Vec<(i32, i32)> = (-b..=b)
-            .map(|dy| sheared_row_ends(a, b, shear, dy))
-            .collect();
-        let row = |dy: i32| usize::try_from(dy + b).unwrap_or(0);
+        // Only the rows that show.
+        let rows = pen.clip.y1 - cy..=pen.clip.y2 - cy;
+        sheared_rows((a, b, shear), rows, fill, |dy, left, right| {
+            let y = cy + dy;
+            let (first, last) = (left.0.min(right.0), left.1.max(right.1));
 
-        let mut points: Vec<(i32, i32)> = Vec::new();
-        for dy in -b..=b {
-            let (l, r) = ends[row(dy)];
-            points.extend([(l, dy), (r, dy)]);
-        }
-
-        for dy in -b..b {
-            if dy == 0 && !fill {
-                continue;
-            }
-
-            let (here, next) = (ends[row(dy)], ends[row(dy + 1)]);
-
-            // The row nearer the centre row, and the other.
-            let (inner, outer, yi, yo) = if dy < 0 {
-                (next, here, dy + 1, dy)
+            // The sides run into each other, or the row is filled: paint
+            // each pixel once.
+            if fill || (left.1 + 1 >= right.0 && right.1 + 1 >= left.0) {
+                self.paint_span(y, cx + first, cx + last, pen);
             } else {
-                (here, next, dy, dy + 1)
-            };
-
-            for (ei, eo) in [(inner.0, outer.0), (inner.1, outer.1)] {
-                let gap = (eo - ei).abs();
-                let step = (eo - ei).signum();
-
-                for i in 1..gap {
-                    let y = if i <= gap / 2 { yi } else { yo };
-                    points.push((ei + step * i, y));
-                }
+                self.paint_span(y, cx + left.0, cx + left.1, pen);
+                self.paint_span(y, cx + right.0, cx + right.1, pen);
             }
-        }
-
-        if fill {
-            let mut rows: Vec<(i32, i32, i32)> =
-                (-b..=b).map(|dy| (dy, i32::MAX, i32::MIN)).collect();
-            for &(x, dy) in &points {
-                let r = &mut rows[row(dy)];
-                (r.1, r.2) = (r.1.min(x), r.2.max(x));
-            }
-
-            for r in &mut rows {
-                *r = (cy + r.0, cx + r.1, cx + r.2);
-            }
-
-            self.paint_rows(&rows, pen);
-        } else {
-            points.sort_unstable_by_key(|&(x, y)| (y, x));
-            points.dedup();
-
-            self.paint_points(points.into_iter().map(|(x, dy)| (cx + x, cy + dy)), pen);
-        }
-    }
-
-    /// Whether the pixel at `(x, y)` is to be filled: it is `pixel`, or
-    /// (`until`) it is not.
-    ///
-    /// Rows are read whole into `rows`, which the caller clears of a row
-    /// once it paints there.
-    fn fills(&mut self, rows: &mut RowCache, x: i32, y: i32, pixel: u8, until: bool) -> bool {
-        let p = rows.pixel(self, x, y).unwrap_or(0);
-        (p == pixel) != until
+        });
     }
 
     /// Fill along row `y` from `x` (clipped to the pen's rectangle): right,
@@ -723,23 +803,15 @@ impl<H: Hal> RustyVdp<H> {
         }
 
         self.hide_sprites();
-        let mut rows = RowCache::default();
+        let mut rows = Rows::new(self, pixel, until);
 
         let start = x.clamp(clip.x1, clip.x2);
-        let mut x2 = start;
-        while x2 <= clip.x2 && self.fills(&mut rows, x2, y, pixel, until) {
-            x2 += 1;
-        }
-        x2 -= 1;
-
-        let mut x1 = start;
-        if left {
-            x1 -= 1;
-            while x1 >= clip.x1 && self.fills(&mut rows, x1, y, pixel, until) {
-                x1 -= 1;
-            }
-            x1 += 1;
-        }
+        let x2 = rows.right(self, (start, y), clip.x2, true) - 1;
+        let x1 = if left {
+            rows.left(self, (start, y), clip.x1)
+        } else {
+            start
+        };
 
         if x1 < x2 {
             self.paint_span(y, x1, x2, pen);
@@ -759,18 +831,13 @@ impl<H: Hal> RustyVdp<H> {
         }
 
         self.hide_sprites();
-        let mut rows = RowCache::default();
-        if !self.fills(&mut rows, x, y, pixel, until) {
+        let mut rows = Rows::new(self, pixel, until);
+        if !rows.fills(self, x, y) {
             return;
         }
 
-        let (mut left, mut right) = (x, x);
-        while left > clip.x1 && self.fills(&mut rows, left - 1, y, pixel, until) {
-            left -= 1;
-        }
-        while right < clip.x2 && self.fills(&mut rows, right + 1, y, pixel, until) {
-            right += 1;
-        }
+        let left = rows.left(self, (x, y), clip.x1);
+        let right = rows.right(self, (x, y), clip.x2, true) - 1;
 
         self.paint_span(y, left, right, pen);
         rows.forget(y);
@@ -816,19 +883,14 @@ impl<H: Hal> RustyVdp<H> {
             let ext_right = if s.bound_right { s.x2 } else { clip.x2 };
 
             let mut span_left = s.x1;
-            if (clip.x1..=clip.x2).contains(&s.x1) && self.fills(&mut rows, s.x1, y, pixel, until) {
-                while span_left > ext_left && self.fills(&mut rows, span_left - 1, y, pixel, until)
-                {
-                    span_left -= 1;
-                }
+            if rows.fills(self, s.x1, y) {
+                span_left = rows.left(self, (s.x1, y), ext_left);
             }
 
             let mut cursor = s.x1;
             let mut first = true;
             while cursor <= s.x2 {
-                while cursor <= ext_right && self.fills(&mut rows, cursor, y, pixel, until) {
-                    cursor += 1;
-                }
+                cursor = rows.right(self, (cursor, y), ext_right, true);
 
                 if cursor > span_left {
                     let span_right = cursor - 1;
@@ -853,8 +915,8 @@ impl<H: Hal> RustyVdp<H> {
                 }
 
                 cursor += 1;
-                while cursor <= s.x2 && !self.fills(&mut rows, cursor, y, pixel, until) {
-                    cursor += 1;
+                if cursor <= s.x2 {
+                    cursor = rows.right(self, (cursor, y), s.x2, false);
                 }
 
                 span_left = cursor;
@@ -1026,6 +1088,80 @@ mod tests {
         }
 
         assert!(cases > 1_000_000);
+    }
+
+    /// The rows of a sheared ellipse, from every pixel of its outline (or
+    /// what a fill's rows must reach): `(dy, xs)`, `xs` in order.
+    fn sheared_rows_reference(a: i32, b: i32, shear: i32, fill: bool) -> Vec<(i32, Vec<i32>)> {
+        let ends = |dy| sheared_row_ends(a, b, shear, dy);
+        let mut points = Vec::new();
+
+        for dy in -b..=b {
+            let (l, r) = ends(dy);
+            points.extend([(dy, l), (dy, r)]);
+        }
+
+        for dy in (-b..b).filter(|&dy| fill || dy != 0) {
+            let (inner, outer) = if dy < 0 { (dy + 1, dy) } else { (dy, dy + 1) };
+            let (i, o) = (ends(inner), ends(outer));
+            for (ei, eo) in [(i.0, o.0), (i.1, o.1)] {
+                let gap = (eo - ei).abs();
+                for n in 1..gap {
+                    let y = if n <= gap / 2 { inner } else { outer };
+                    points.push((y, ei + (eo - ei).signum() * n));
+                }
+            }
+        }
+
+        points.sort_unstable();
+        points.dedup();
+
+        (-b..=b)
+            .map(|dy| {
+                let xs: Vec<i32> = points.iter().filter(|p| p.0 == dy).map(|p| p.1).collect();
+                if fill {
+                    (dy, (xs[0]..=xs[xs.len() - 1]).collect())
+                } else {
+                    (dy, xs)
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sheared_rows_match_every_outline_point() {
+        for a in [0, 1, 2, 3, 7, 20, 33, 64] {
+            for b in [1, 2, 3, 4, 9, 20, 41] {
+                for shear in [0, 1, -1, 2, 5, -13, 40, -64, 150] {
+                    for fill in [false, true] {
+                        let mut got = Vec::new();
+                        sheared_rows((a, b, shear), -1000..=1000, fill, |dy, l, r| {
+                            let mut xs: Vec<i32> = if fill {
+                                (l.0.min(r.0)..=l.1.max(r.1)).collect()
+                            } else {
+                                (l.0..=l.1).chain(r.0..=r.1).collect()
+                            };
+                            xs.sort_unstable();
+                            xs.dedup();
+                            got.push((dy, xs));
+                        });
+
+                        let want = sheared_rows_reference(a, b, shear, fill);
+                        assert_eq!(got, want, "a {a} b {b} shear {shear} fill {fill}");
+
+                        // Cut short, the rows left are the same.
+                        let mut part = Vec::new();
+                        sheared_rows((a, b, shear), -2..=1, fill, |dy, l, r| {
+                            part.push((dy, l, r))
+                        });
+                        let mut all = Vec::new();
+                        sheared_rows((a, b, shear), -b..=b, fill, |dy, l, r| all.push((dy, l, r)));
+                        all.retain(|r| (-2..=1).contains(&r.0));
+                        assert_eq!(part, all);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
