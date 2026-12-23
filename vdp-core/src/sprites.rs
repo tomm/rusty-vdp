@@ -23,7 +23,7 @@
 //! software again.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::bitmaps::{Bitmap, BitmapPaint, Format};
 use crate::draw::{PAINT_SET, Pen};
@@ -59,7 +59,7 @@ struct Saved {
 /// animations that change frame every time; and forgotten once it is not
 /// shown.
 #[derive(Debug)]
-struct Images {
+pub(crate) struct Images {
     list: Vec<CachedImage>,
     /// Bytes the images take.
     size: usize,
@@ -70,11 +70,21 @@ struct Images {
 /// The most memory [`Images`] takes: it is likely to be internal RAM.
 const MAX_IMAGE_BYTES: usize = 16 * 1024;
 
+type Key = ((u32, u32), u16, u16, Format);
+
+fn key(bitmap: &Bitmap) -> Key {
+    let stamp = bitmap.data.stamp();
+    (stamp, bitmap.width, bitmap.height, bitmap.format)
+}
+
+/// The most bitmaps kept made up for plotting.
+const MAX_PLOTTED: usize = 8;
+
 #[derive(Debug)]
 struct CachedImage {
     /// Which bitmap: [`crate::buffers::BlockData::stamp`], and how its
     /// block is used.
-    key: ((u32, u32), u16, u16, Format),
+    key: Key,
     /// `None` when it has been shown only once, or if there is no room.
     image: Option<packed::Image>,
     size: usize,
@@ -95,12 +105,7 @@ impl Default for Images {
 impl Images {
     /// `bitmap` (which must have colours) made up, if it is worth it.
     fn get(&mut self, bitmap: &Bitmap, bpp: u8) -> Option<&packed::Image> {
-        let key = (
-            bitmap.data.stamp(),
-            bitmap.width,
-            bitmap.height,
-            bitmap.format,
-        );
+        let key = key(bitmap);
 
         let Some(i) = self.list.iter().position(|c| c.key == key) else {
             self.list.push(CachedImage {
@@ -126,6 +131,25 @@ impl Images {
         }
 
         c.image.as_ref()
+    }
+
+    /// `bitmap` made up, for plotting: it is kept until others have been
+    /// plotted.
+    pub(crate) fn plotted(
+        &mut self,
+        bitmap: &Bitmap,
+        bpp: u8,
+        lut: &[u8; 64],
+    ) -> Option<&packed::Image> {
+        self.start(lut);
+        if self.list.len() >= MAX_PLOTTED && !self.list.iter().any(|c| c.key == key(bitmap)) {
+            *self = Images {
+                lut: *lut,
+                ..Images::default()
+            };
+        }
+
+        self.get(bitmap, bpp)
     }
 
     /// Before sprites are shown: images made up with other colours are no
@@ -329,9 +353,8 @@ impl<H: Hal> RustyVdp<H> {
 
         let mut from = pixels.chunks_exact(stride);
         let packed = self.hal.video_packed_rows(area_rows(area), |row| {
-            let to = row.words[packed::words(row.bpp, x, w)].iter_mut();
             if let Some(from) = from.next() {
-                to.zip(from).for_each(|(to, &from)| *to = from);
+                packed::copy_words(&mut row.words[packed::words(row.bpp, x, w)], from);
             }
         });
 
@@ -352,16 +375,21 @@ impl<H: Hal> RustyVdp<H> {
         let (x, w) = (area.x1 as usize, area.width() as usize);
 
         let mut pixels = self.sprites.spare.pop().unwrap_or_default();
-        pixels.clear();
+        let bpp = self.hal.video_packed_row(0).map(|row| row.bpp);
+        let columns = packed::words(bpp.unwrap_or(8), x, w);
+        let stride = columns.len();
+        pixels.resize(stride * area.height() as usize, 0);
 
+        let mut to = pixels.chunks_exact_mut(stride);
         let packed = self.hal.video_packed_rows(area_rows(area), |row| {
-            let words = &row.words[packed::words(row.bpp, x, w)];
-            if pixels.is_empty() {
-                pixels.reserve_exact(words.len() * area.height() as usize);
+            if let Some(to) = to.next() {
+                packed::copy_words(to, &row.words[columns.clone()]);
             }
-            pixels.extend_from_slice(words);
         });
 
+        if !packed {
+            pixels.clear();
+        }
         if !packed {
             for y in area.y1..=area.y2 {
                 let mut row = vec![0; w];
@@ -385,12 +413,7 @@ impl<H: Hal> RustyVdp<H> {
             && let Some(bpp) = self.hal.video_packed_row(0).map(|r| r.bpp)
             && let Some(image) = self.sprites.images.get(bitmap, bpp)
         {
-            let mut image = image.rows();
-            self.hal.video_packed_rows(area_rows(area), |row| {
-                if let Some(pixels) = image.next() {
-                    packed::draw_image_row(row, x as usize, pixels);
-                }
-            });
+            crate::bitmaps::draw_image(&mut self.hal, image, area);
             return;
         }
 
@@ -545,11 +568,17 @@ impl<H: Hal> RustyVdp<H> {
         self.sync_hw_sprites();
     }
 
-    /// Draw the sprites again if they were taken off the screen at least
-    /// `after` ago (at once if there were none on it then).
-    pub(crate) fn show_sprites_after(&mut self, after: Duration) {
+    /// Draw the sprites again if they were taken off the screen at least a
+    /// frame ago (at once if there were none on it then).
+    #[inline]
+    pub(crate) fn show_sprites_after_frame(&mut self) {
         let s = &self.sprites;
-        if s.hidden && s.hidden_at.is_none_or(|t| t.elapsed() >= after) {
+        // A frame's duration takes a while to work out, and this is done
+        // after every command.
+        if s.hidden
+            && s.hidden_at
+                .is_none_or(|t| t.elapsed() >= self.frame_duration())
+        {
             self.show_sprites();
         }
     }
@@ -559,6 +588,7 @@ impl<H: Hal> RustyVdp<H> {
     pub(crate) fn free_spare_sprite_memory(&mut self) {
         self.sprites.spare = Vec::new();
         self.sprites.images = Images::default();
+        self.plotted = Images::default();
     }
 
     /// Command 15, and others that redraw them at once.

@@ -4,13 +4,15 @@ What is left to do on drawing and command speed, and how to measure it.
 
 ## Where things stand
 
-vdpbench on an Agon Light 2 (`agon-tools/vdpbench_results_rustyvdp.txt`):
-overall **2045.7**, against 1068.1 for agon-vdp 2.16.0
-(`agon-tools/vdpbench_results_platformvdp2.16.0.txt`). Most tests now beat
-agon-vdp. The five that did not (ellipse outlines, flood fill, sprites, the
-tile layer, and 16x16 bitmaps in modes 9 and 10) have been worked on since,
-and measured with `make bench-probe` but not with vdpbench: the results
-file predates that. See "Drawing in packed words" below.
+vdpbench on an Agon Light 2, 2026-12-23: overall **5865.0** for 2.16.0-rev8
+(`agon-tools/vdpbench_results_rusty_rev8.txt`), against 1246.4 for agon-vdp
+2.16.0 (`agon-tools/vdpbench_results_platformvdp2.16.0.txt`), patched not to
+crash during vdpbench, and 2045.7 for rusty-vdp on 2026-12-11
+(`agon-tools/vdpbench_results_rustyvdp.txt`). Every test beats agon-vdp in
+every mode, by from 2.0x (dotted lines) to 21x (filled rectangles, EOR).
+
+`make bench-probe`'s overall score is **9090** (2.16.0-rev8), from 4268 in
+rev7 and 2475 in rev6.
 
 Done so far, in order of effect:
 
@@ -24,12 +26,18 @@ Done so far, in order of effect:
   - A linker script can't do it either: `INSERT` only works against ld's
     default script, which ESP-IDF replaces.
   - Each build writes what was moved to `agon-hal/target/iram-hot.txt`.
-  - **About 10 KB of IRAM is left** (`_iram_end` is about 0x4009d7f0; the
-    region ends at 0x400a0000). Whatever is left goes to the heap. Keep at
-    least 8 KB free.
+  - **About 8.6 KB of IRAM is left** (0x400a0000 less `_iram_end`).
+    Whatever is left goes to the heap. Keep at least 8 KB free: anything
+    more for IRAM now has to take the place of something else.
   - A line of `iram_hot.txt` starting with `!` leaves out functions other
     lines match: those seldom called, and those that run for milliseconds
-    in small loops (floods, the tile layer).
+    in small loops (floods, the tile layer), and those that only work out
+    a shape's rows.
+- **Warm code together in flash.** `ld-iram.py` also puts the functions
+  listed in `agon-hal/flash_warm.txt` beside each other, so that they don't
+  evict each other from the flash cache. The order matters: tiles drawn by
+  themselves went from 10516 to 48942 ops/s with this alone, and back to
+  31024 when a large function came between VDU 23 and what it calls.
 - **Fewer clock reads.** `Instant::now()` costs about 1.9 us on the ESP32.
   - `read_serial` and `process_next` skip it when a byte is already
     buffered (`Hal::serial_ready`).
@@ -38,7 +46,11 @@ Done so far, in order of effect:
   partition. opt-level 2 does not fit.
 - **Drawing:**
   - lines step without division;
-  - lines and outlines are painted as spans (`paint_points`);
+  - shapes work out their rows' ends and queue them (`Batch` in
+    `draw.rs`), and one loop in IRAM (`Canvas::spans`) paints 32 rows at a
+    time. Neither loop then needs more variables than there are registers;
+  - polygon edges step from row to row in integers, and circles and thick
+    lines need no floating point, except for exact ties in the latter;
   - sheared-ellipse row ends are worked out exactly in integers;
   - sheared ellipse outlines are painted row by row, without a list of
     points to sort;
@@ -52,7 +64,13 @@ Done so far, in order of effect:
   - 32 bits because of the PSRAM cache workaround: GCC and LLVM put `memw`
     instructions after every 8 and 16-bit store, and between a 32-bit
     store and a load that follows. So loops store whole words, and keep
-    few enough variables that none are spilled to the stack.
+    few enough variables that none are spilled to the stack. Copies load
+    several words, then store them (`read_before_writing`), for one `memw`
+    rather than one each. The words must be separate variables: an array
+    is kept on the stack, which made bitmaps half as fast.
+  - Glyphs are painted a column of words at a time (`paint_glyph`), and
+    the characters after the first in a run of text skip the checks that
+    can't have changed (`TextRun` in `text.rs`).
   - Flood fills test a word at a time for a run's end.
   - Sprites save and restore whole words. From the second time in a row
     that a sprite's bitmap is shown, it is drawn from a copy made up as
@@ -61,7 +79,8 @@ Done so far, in order of effect:
     up as the screen's pixels. Its RGBA2222 buffer is rendered only if a
     tile it shows changes before it is drawn again.
 - **Serial:** buffered VDPSerial bytes are handed over without polling the
-  keyboard or mouse.
+  keyboard or mouse, and the arguments of VDU 18, 25 and 31 are taken all
+  at once if they have arrived (`take_args`).
 - **Scrolling:** full-width scrolls rotate the row pointers.
 
 ## Measuring
@@ -88,41 +107,37 @@ Done so far, in order of effect:
 
 Rough order of value. Figures are vdpbench, ops/s, mode 11 / mode 8.
 
-1. **Run vdpbench** for the work on drawing in packed words. In
-   `make bench-probe` the overall score went from 2475 (rev6) to 4268
-   (rev7); sprites from 771 to 3818 ops/s in mode 8, and the tile layer
-   from 23 to 193. The probe leaves out VDPSerial, so it can't be compared
-   directly with agon-vdp's vdpbench figures: sprites (agon-vdp: 3246) are
-   too close to call.
+1. **VDPSerial is now the limit** for about 12 of the 30 tests: text at VDU
+   31 and VDU 5, scrolling, pixels, filled rectangles and circles, arcs,
+   rectangle copy and move, bitmaps, line fill and single tiles run at
+   nearly the same speed in every mode, well below `make bench-probe`. The
+   link carries 115,200 bytes/s, so 15,555 pixels/s is 7.4 bytes' time
+   each. Drawing these faster won't change vdpbench. Look instead at flood
+   fills, the tile layer, sprites, CLS in modes 9 and 8, and shapes.
 
-   Slower in rev7 than in rev6: CLS and CLG in modes 9 and 8 (9 to 14%),
-   and scrolling by 1 pixel (5 to 11%). Scrolling had already dropped from
-   28907 to 19314 ops/s between the probe of 2026-12-11 and rev6.
+   Slower in rev8 than in rev7: copying and moving rectangles in mode 8 (23
+   and 15%), where rev7 used memcpy; sprites in modes 11 to 9 (4 to 10%);
+   and flood fills in mode 8 (5%).
 
    **Constraint:** keep sprite behaviour exactly as agon-vdp: drawn into
    the framebuffer and saved and restored around drawing, not overlaid at
    scan-out.
-2. **Argument parsing**, about 0.45 us per byte (`write_vdu PLOT 4
-   (move)` 4.6 us against `plot 4` 0.9 us). Each byte goes through
-   `read_byte_t`, `read_arg_t`, `VecDeque::pop_front` and `push_echo`.
-   A bulk read of fixed-size arguments, as `read_args` does for buffers,
-   would help every command.
+2. **Argument parsing** for commands other than VDU 18, 25 and 31 still goes
+   a byte at a time through `read_byte_t`. `take_args` would help them too.
 3. **Clock reads that remain.** `process_next` still reads the clock once
    per command for its deadlines. `Instant::now` goes through std, then
    newlib's `clock_gettime` (in flash), then `esp_timer`. A HAL clock
    reading `esp_timer_get_time` directly, or skipping the deadlines while
    bytes are buffered, would save about 1.5 us per command. Vsync
    callbacks must still run, so `vsync_deadline` can't simply be skipped.
-4. **Text glyphs.** Text is ahead of agon-vdp but is the next largest
-   per-command cost. `draw_glyph` and `plot_char` (`vdp-core/src/text.rs`)
-   expand bits one pixel at a time. A lookup table from a glyph byte to
-   packed pixels would write whole bytes when the glyph is byte-aligned.
-5. **IRAM budget.** About 10 KB is free, 8 KB of it to be kept.
-   Candidates, if probes show misses: `with_active_cursor` closures
-   (text), `draw_glyph`, `arcs` and `fill_row_scan`. Check
-   `target/iram-hot.txt` after renaming any function listed in
-   `iram_hot.txt`: a glob that matches nothing fails silently, and the
-   function goes back to flash.
+4. **Rectangle copy in mode 8**: `packed::copy` when source and destination
+   are aligned. Loading and storing in larger batches there was tried, and
+   was no faster.
+5. **Layout.** Code that runs from flash still varies by 10% or more from
+   build to build, so compare the tests a change can't affect before
+   believing a difference. Check `target/iram-hot.txt` after renaming any
+   function listed in `iram_hot.txt` or `flash_warm.txt`: a glob that
+   matches nothing fails silently.
 6. **opt-level.** With the hot path in IRAM, opt-level 2 or 3 for
    rusty-vdp alone may now be worth trying, but the firmware was too
    large at opt-level 2. Per-function `#[optimize(speed)]` isn't stable;

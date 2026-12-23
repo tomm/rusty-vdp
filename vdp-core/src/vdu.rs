@@ -126,7 +126,10 @@ impl<H: Hal> RustyVdp<H> {
                 }
             }
             0x12 => {
-                if let (Some(mode), Some(colour)) = (self.read_byte_t(), self.read_byte_t()) {
+                if let Some([mode, colour]) = self.take_args() {
+                    self.set_graphics_colour(mode, colour);
+                } else if let (Some(mode), Some(colour)) = (self.read_byte_t(), self.read_byte_t())
+                {
                     self.set_graphics_colour(mode, colour);
                 }
             }
@@ -152,12 +155,11 @@ impl<H: Hal> RustyVdp<H> {
                 self.send_mode_information();
             }
             0x19 => {
-                if let Some(command) = self.read_byte_t()
-                    && let Some(x) = self.read_word_t()
-                    && let Some(y) = self.read_word_t()
+                if let Some([command, x0, x1, y0, y1]) = self.read_args()
                     && !self.ttxt_mode
                 {
-                    self.plot(x as i16, y as i16, command);
+                    let (x, y) = ([x0, x1], [y0, y1]);
+                    self.plot(i16::from_le_bytes(x), i16::from_le_bytes(y), command);
                 }
             }
             0x1A => {
@@ -221,9 +223,7 @@ impl<H: Hal> RustyVdp<H> {
             }
             0x1E => self.with_active_cursor(|v| v.text.cursor_home()),
             0x1F => {
-                if let Some(x) = self.read_byte_t()
-                    && let Some(y) = self.read_byte_t()
-                {
+                if let Some([x, y]) = self.read_args() {
                     self.with_active_cursor(|v| v.cursor_tab_xy(x, y));
                 }
             }
@@ -263,6 +263,10 @@ impl<H: Hal> RustyVdp<H> {
         limit = if use_peek { limit.min(15) } else { 0 };
         self.with_active_cursor(|v| v.plot_char(c));
 
+        // The first has set all that plotting one does besides drawing it,
+        // so others beside it need only be drawn.
+        let mut run = if limit > 0 { self.start_run() } else { None };
+
         while limit > 0 {
             let next = match self.peek_byte_t(Duration::ZERO) {
                 Some(27) => {
@@ -287,7 +291,20 @@ impl<H: Hal> RustyVdp<H> {
                 self.hal.dbg_serial_write(&[next]);
             }
 
+            if run.as_mut().is_some_and(|run| self.plot_in_run(next, run)) {
+                continue;
+            }
+
+            if let Some(run) = run {
+                self.end_run(run);
+            }
+
             self.with_active_cursor(|v| v.plot_char(next));
+            run = self.start_run();
+        }
+
+        if let Some(run) = run {
+            self.end_run(run);
         }
     }
 

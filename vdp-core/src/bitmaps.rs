@@ -217,6 +217,17 @@ pub(crate) struct BitmapPaint {
     pub solid: bool,
 }
 
+/// Draw a bitmap made up as `image` over `area`, all on the screen.
+#[inline(never)]
+pub(crate) fn draw_image<H: Hal>(hal: &mut H, image: &packed::Image, area: Rect) {
+    let mut rows = image.rows();
+    hal.video_packed_rows(area.y1 as u16..area.y2 as u16 + 1, |row| {
+        if let Some(pixels) = rows.next() {
+            packed::draw_image_row(row, area.x1 as usize, pixels);
+        }
+    });
+}
+
 impl<H: Hal> RustyVdp<H> {
     /// The bitmap with buffer ID `id`, if there is one.
     pub(crate) fn bitmap(&self, id: u16) -> Option<&Bitmap> {
@@ -262,6 +273,10 @@ impl<H: Hal> RustyVdp<H> {
     /// is not mapped.
     pub(crate) fn draw_char_bitmap(&mut self, c: u8, x: i32, y: i32) -> bool {
         let id = self.graphics.char_bitmaps[usize::from(c)];
+        if id == crate::buffers::ALL_BUFFERS {
+            return false;
+        }
+
         let Some(height) = self.bitmap(id).map(|b| i32::from(b.height)) else {
             return false;
         };
@@ -485,6 +500,17 @@ impl<H: Hal> RustyVdp<H> {
         // Plain plotting of colour bitmaps: each opaque pixel becomes the
         // pixel value for its colour (Pen::apply in PAINT_SET).
         let plain = pen.paint == PAINT_SET && !paint.solid && bitmap.has_colours();
+        if plain
+            && vis == area
+            && let Some(bpp) = self.hal.video_packed_row(0).map(|r| r.bpp)
+            && let Some(image) = self
+                .plotted
+                .plotted(bitmap, bpp, self.palette.bitmap_pixels())
+        {
+            draw_image(&mut self.hal, image, vis);
+            return;
+        }
+
         if plain && self.draw_bitmap_packed(bitmap, x, y, vis) {
             return;
         }

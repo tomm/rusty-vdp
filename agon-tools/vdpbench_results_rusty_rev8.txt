@@ -1,0 +1,43 @@
+Agon VDP benchmark (vdpbench)
+
+Each test repeats one operation for 120 ticks of sysvar_time
+(60 vsyncs, 2 seconds at 60Hz). Figures are operations per second;
+scores are geometric means.
+
+                                 Mode 11     Mode 10      Mode 9      Mode 8
+                               2 colours   4 colours  16 colours  64 colours
+----------------------------------------------------------------------------
+Text: 16 chars at VDU 31          5677.0      5676.0      5661.0      5664.0
+Text: scroll + 32 chars           3215.0      3210.0      3213.0      2915.0
+Text: 8 chars VDU 5               7247.0      7249.0      7248.0      7223.0
+CLS                              10575.0      7638.0      4996.7      3714.0
+CLG                              10641.0      7714.0      5032.0      3652.1
+Scroll screen 1px                19475.0     19729.0     19648.0     19525.0
+Pixels                           15557.0     15556.0     15553.0     15554.0
+Lines                            13760.0     13630.0     13489.0     13037.0
+Dotted lines                      7062.0      7052.0      7041.0      7000.0
+Lines 4px thick                  11120.0     10858.0     10477.0      9758.0
+Filled triangles                  8874.0      8367.0      7897.0      7228.0
+Filled rectangles                15459.0     15436.0     15418.0     15409.0
+Filled rectangles (EOR)          15554.0     15553.0     13815.0      9960.0
+Filled parallelograms             7245.0      6845.0      6451.0      5872.0
+Circles r<=64                     7887.0      7848.0      7797.0      7590.0
+Filled circles r<=64              8438.0      8439.0      8439.0      8430.0
+Arcs r<=64                        5531.0      5533.0      5529.0      5530.0
+Segments r<=64                    4991.0      4925.0      4865.0      4787.0
+Sectors r<=64                     3799.0      3750.0      3714.0      3672.0
+Ellipses <=64                     5193.0      5178.0      5152.0      5093.0
+Filled ellipses <=64              5747.0      5745.0      5722.0      5568.0
+Rect copy <=64x64                 5571.0      5568.0      5561.0      5550.0
+Rect move <=64x64                 5581.0      5578.0      5576.0      5573.0
+Bitmap plot 16x16                15555.0     15553.0     15549.0     15549.0
+Fill path, 5 points               2468.0      2371.0      2287.0      2174.0
+Line fill 320px                   9139.0      9129.0      9136.0      9115.0
+Flood fill whole screen            895.1       671.4       475.3       261.4
+Sprite move + update              4451.0      4249.0      3779.0      3487.0
+Tile layer scroll + draw           237.3       186.8       173.0       192.1
+Tile draw 8x8                     8563.0      8631.0      8558.0      8585.0
+----------------------------------------------------------------------------
+Mode score                        6361.3      6058.7      5723.8      5334.7
+
+Overall score (all modes): 5865.0

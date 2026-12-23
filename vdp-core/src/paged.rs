@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::keyboard::vk;
 use crate::protocol::COMMS_TIMEOUT;
-use crate::video::VideoFrame;
+use crate::video::{VideoFrame, VideoMode};
 use crate::{Hal, RustyVdp};
 
 /// What the VDU command processor is doing (agon-vdp's
@@ -44,6 +44,12 @@ pub(crate) fn frames_left(now: u32, count: u32) -> u32 {
     (count.wrapping_sub(now) as i32).max(0) as u32
 }
 
+/// How long a frame of `mode` lasts. (This takes the ESP32 a while, without
+/// double-precision hardware.)
+pub(crate) fn frame_duration(mode: &VideoMode) -> Duration {
+    Duration::from_secs_f64(1.0 / mode.modeline.refresh_hz())
+}
+
 impl<H: Hal> RustyVdp<H> {
     pub(crate) fn processor_active(&self) -> bool {
         self.processor_state == ProcessorState::Active
@@ -51,7 +57,7 @@ impl<H: Hal> RustyVdp<H> {
 
     /// How long a frame lasts in the current mode.
     pub(crate) fn frame_duration(&self) -> Duration {
-        Duration::from_secs_f64(1.0 / self.mode.modeline.refresh_hz())
+        self.frame_duration
     }
 
     /// The frame the screen is on: the HAL's, or timed from the mode's

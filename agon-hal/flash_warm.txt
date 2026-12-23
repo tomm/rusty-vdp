@@ -1,0 +1,39 @@
+# Functions run often, but too large for IRAM or not worth it, that
+# ld-iram.py puts beside each other in flash, in this order. The flash cache
+# is 32 KB, 2-way, and PSRAM uses it too. Functions close together don't
+# evict each other, but wherever the linker leaves them they may, by chance:
+# a tile drawn by itself took from 20 to 95 us from one build to the next.
+# Globs as in iram_hot.txt, which comes first. Keep together what one command
+# uses.
+
+# VDU 23.
+*AgonHALE7vdu_sysC*
+*AgonHALE13tilebank_draw*
+*8vdp_core6layers*AgonHALE16draw_tile_*
+*8vdp_core6packed15draw_tile_words*
+*8vdp_core6packed17draw_tile_words_8*
+*8vdp_core6layers*Bank8pack_now*
+*8vdp_core6layers*Layers8pack_for*
+*AgonHALE17scroll_region_dir*
+*AgonHALE14vdu_sys_layers*
+*AgonHALE3cls*
+*AgonHALE3clg*
+
+# PLOT.
+*AgonHALE11plot_bitmap*
+*AgonHALE19draw_current_bitmap*
+*AgonHALE11draw_bitmapC*
+*AgonHALE20draw_sheared_ellipse*
+*8vdp_core4draw16sheared_row_ends*
+*AgonHALE9copy_move*
+*8vdp_core4draw12thick_offset*
+*AgonHALE9fill_path*
+*8vdp_core4arcs*
+
+# Text.
+*AgonHALE10draw_glyph*
+*AgonHALE22draw_glyph_transparent*
+*AgonHALE12opaque_paint*
+*AgonHALE17transparent_paint*
+*AgonHALE21cursor_scroll_or_wrap*
+*AgonHALE18with_active_cursor*

@@ -6,6 +6,7 @@
 //! written independently, and matched to agon-vdp's output in
 //! flexe-agon-emulator (`make emu-graphics`).
 
+use crate::packed::Rows as _;
 use crate::text::Rect;
 use crate::video::Rgb222;
 use crate::{Hal, RustyVdp, packed};
@@ -89,6 +90,7 @@ impl LineStyle {
     }
 
     /// Whether the pattern's next pixel is drawn; moves on.
+    #[cfg(test)]
     fn next_dot(&mut self) -> bool {
         if self.length == 0 {
             return true;
@@ -127,13 +129,413 @@ impl Pen {
         }
     }
 
-    /// Whether painting needs what is on screen.
-    fn reads(self) -> bool {
-        matches!(
-            self.paint,
-            PAINT_OR | PAINT_AND | PAINT_AND_NOT | PAINT_OR_NOT
-        )
+    /// The same for words of packed pixels, `bpp` bits each.
+    #[inline]
+    pub(crate) fn brush(self, bpp: u8) -> packed::Brush {
+        let p = packed::replicate(bpp, self.pixel);
+        let mask = packed::replicate(bpp, self.mask);
+
+        let (clear, flip) = match self.paint {
+            PAINT_OR => (p, p),
+            PAINT_AND => (!p, 0),
+            PAINT_XOR => (0, p),
+            PAINT_INVERT => (0, mask),
+            PAINT_NOOP => (0, 0),
+            PAINT_AND_NOT => (p, 0),
+            PAINT_OR_NOT => (!p & mask, !p & mask),
+            _ => (!0, p),
+        };
+
+        packed::Brush { clear, flip }
     }
+}
+
+/// The screen, for painting a shape with one pen: what depends only on that
+/// is worked out once ([`RustyVdp::canvas`]).
+pub(crate) struct Canvas<'a, H: Hal + 'a> {
+    screen: Screen<'a, H>,
+    pen: Pen,
+    brush: packed::Brush,
+    /// Base 2 logarithm of the bits a pixel has.
+    shift: u32,
+}
+
+/// The screen's pixels, as the HAL has them.
+enum Screen<'a, H: Hal + 'a> {
+    Packed(H::Rows<'a>),
+    /// Without packed rows.
+    Spans(&'a mut H),
+    /// There is no screen.
+    Off,
+}
+
+impl<H: Hal> Canvas<'_, H> {
+    /// Paint pixels `x0..=x1` of row `y` that are in the pen's rectangle;
+    /// none if `x0 > x1`.
+    #[inline(always)]
+    pub(crate) fn span(&mut self, y: i32, x0: i32, x1: i32) {
+        let c = &self.pen.clip;
+        if y < c.y1 || y > c.y2 {
+            return;
+        }
+
+        let (x0, x1) = (x0.max(c.x1), x1.min(c.x2));
+        if x0 > x1 {
+            return;
+        }
+
+        if let Screen::Packed(rows) = &mut self.screen {
+            packed::paint(
+                rows.row(y as usize),
+                self.shift,
+                x0 as usize,
+                x1 as usize,
+                self.brush,
+            );
+        } else {
+            self.unpacked(Rect::new(x0, y, x1, y));
+        }
+    }
+
+    /// Paint pixel `(x, y)` if it is in the pen's rectangle.
+    #[inline(always)]
+    pub(crate) fn pixel(&mut self, x: i32, y: i32) {
+        let c = &self.pen.clip;
+        if y < c.y1 || y > c.y2 || x < c.x1 || x > c.x2 {
+            return;
+        }
+
+        if let Screen::Packed(rows) = &mut self.screen {
+            packed::paint_pixel(rows.row(y as usize), self.shift, x as usize, self.brush);
+        } else {
+            self.unpacked(Rect::new(x, y, x, y));
+        }
+    }
+
+    /// Paint what is in the pen's rectangle of `r`.
+    #[inline]
+    pub(crate) fn rect(&mut self, r: Rect) {
+        let Some(r) = r.intersect(&self.pen.clip) else {
+            return;
+        };
+
+        if let Screen::Packed(rows) = &mut self.screen {
+            let columns = packed::Columns::new(self.shift, r.x1 as usize, r.x2 as usize);
+            let brush = self.brush;
+            let ys = r.y1 as usize..r.y2 as usize + 1;
+
+            if brush.clear == !0 {
+                ys.for_each(|y| columns.fill(rows.row(y), brush.flip));
+            } else {
+                ys.for_each(|y| columns.change(rows.row(y), brush));
+            }
+        } else {
+            self.unpacked(r);
+        }
+    }
+
+    /// Paint a span of each row from `y` down, as [`Self::span`].
+    #[inline(never)]
+    fn spans(&mut self, y: i32, spans: &[Span]) {
+        let c = self.pen.clip;
+        let above = (c.y1 - y).clamp(0, spans.len() as i32);
+        let y = y + above;
+        let spans = &spans[above as usize..];
+        let below = (c.y2 + 1 - y).clamp(0, spans.len() as i32);
+        let spans = &spans[..below as usize];
+
+        let Screen::Packed(rows) = &mut self.screen else {
+            for (y, s) in (y..).zip(spans) {
+                self.span(y, s.0, s.1);
+            }
+            return;
+        };
+
+        let (shift, brush) = (self.shift, self.brush);
+        let columns = |&(x0, x1): &Span| {
+            let (x0, x1) = (x0.max(c.x1), x1.min(c.x2));
+            (x0 <= x1).then(|| packed::Columns::new(shift, x0 as usize, x1 as usize))
+        };
+
+        // A loop each, with less to keep in registers.
+        let rows_and_spans = (y as usize..).zip(spans);
+        if brush.clear == !0 {
+            for (y, span) in rows_and_spans {
+                if let Some(columns) = columns(span) {
+                    columns.fill(rows.row(y), brush.flip);
+                }
+            }
+        } else {
+            for (y, span) in rows_and_spans {
+                if let Some(columns) = columns(span) {
+                    columns.change(rows.row(y), brush);
+                }
+            }
+        }
+    }
+
+    /// Paint `r`, clipped, through the HAL's other methods.
+    #[cold]
+    #[inline(never)]
+    fn unpacked(&mut self, r: Rect) {
+        let Screen::Spans(hal) = &mut self.screen else {
+            return;
+        };
+
+        let pen = self.pen;
+        let (x, y) = (r.x1 as u16, r.y1 as u16);
+        let (w, h) = (r.width() as u16, r.height() as u16);
+
+        match pen.paint {
+            PAINT_NOOP => {}
+            PAINT_SET => hal.video_fill_rect(x, y, w, h, pen.pixel),
+            PAINT_XOR => hal.video_xor_rect(x, y, w, h, pen.pixel),
+            PAINT_INVERT => hal.video_xor_rect(x, y, w, h, pen.mask),
+            _ => {
+                let mut row = vec![0; usize::from(w)];
+                for y in y..y + h {
+                    hal.video_read_span(x, y, &mut row);
+                    for p in &mut row {
+                        *p = pen.apply(*p);
+                    }
+
+                    hal.video_write_span(x, y, &row);
+                }
+            }
+        }
+    }
+}
+
+/// The first and last pixel to paint of a row; none if they are the wrong way
+/// round.
+type Span = (i32, i32);
+
+/// Spans of rows one below another, kept to be painted together: working out
+/// a shape's rows and painting them are quicker as two small loops than as
+/// one that has everything to keep track of.
+pub(crate) struct Batch {
+    /// The first span's row.
+    y: i32,
+    n: usize,
+    spans: [Span; Self::SIZE],
+}
+
+impl Batch {
+    const SIZE: usize = 32;
+
+    pub(crate) fn new() -> Self {
+        Batch {
+            y: 0,
+            n: 0,
+            spans: [(0, -1); Self::SIZE],
+        }
+    }
+
+    /// Paint pixels `x0..=x1` of row `y`, now or later.
+    #[inline(always)]
+    pub(crate) fn push<H: Hal>(&mut self, canvas: &mut Canvas<'_, H>, y: i32, x0: i32, x1: i32) {
+        if self.n >= Self::SIZE || y != self.y + self.n as i32 {
+            self.finish(canvas);
+            self.y = y;
+        }
+
+        self.spans[self.n] = (x0, x1);
+        self.n += 1;
+    }
+
+    /// Paint those still to be: needed after the last.
+    pub(crate) fn finish<H: Hal>(&mut self, canvas: &mut Canvas<'_, H>) {
+        canvas.spans(self.y, &self.spans[..self.n]);
+        self.n = 0;
+    }
+}
+
+/// `(a * b + c) / d`, rounded down, and the remainder; `d` is positive.
+fn mul_div(a: i32, b: i32, c: i32, d: i32) -> (i32, i32) {
+    if let Some(n) = a.checked_mul(b).and_then(|n| n.checked_add(c)) {
+        return (n.div_euclid(d), n.rem_euclid(d));
+    }
+
+    let (n, d) = (i64::from(a) * i64::from(b) + i64::from(c), i64::from(d));
+    (n.div_euclid(d) as i32, n.rem_euclid(d) as i32)
+}
+
+/// A whole number that grows by a fraction at each step, rounded down.
+#[derive(Clone, Copy, Debug, Default)]
+struct Slope {
+    value: i32,
+    rem: i32,
+    /// The step: whole, and in `den`ths (0 to `den - 1`).
+    step: i32,
+    step_rem: i32,
+    den: i32,
+}
+
+impl Slope {
+    /// `(k * num + add) / den`, to grow with `k`.
+    fn new(k: i32, num: i32, add: i32, den: i32) -> Self {
+        let (value, rem) = mul_div(k, num, add, den);
+
+        Slope {
+            value,
+            rem,
+            step: num.div_euclid(den),
+            step_rem: num.rem_euclid(den),
+            den,
+        }
+    }
+
+    /// To `k + 1`.
+    #[inline(always)]
+    fn up(&mut self) {
+        self.value += self.step;
+        self.rem += self.step_rem;
+        if self.rem >= self.den {
+            self.rem -= self.den;
+            self.value += 1;
+        }
+    }
+
+    /// Back to `k - 1`.
+    #[inline(always)]
+    fn down(&mut self) {
+        self.value -= self.step;
+        self.rem -= self.step_rem;
+        if self.rem < 0 {
+            self.rem += self.den;
+            self.value -= 1;
+        }
+    }
+}
+
+/// Visit the rows, from the top, that are in `top..=bottom`, of the line from
+/// `a` to `b`: one pixel per step along the longer axis, the other axis
+/// rounded to nearest, half-way toward `a` (as FabGL). `f(y, i0, i1, x,
+/// step)`: the row has the line's points `i0..=i1`, the first at `x`, each
+/// `step` (1 or -1) on from the last.
+#[inline(always)]
+fn line_rows(
+    a: (i32, i32),
+    b: (i32, i32),
+    (top, bottom): (i32, i32),
+    mut f: impl FnMut(i32, i32, i32, i32, i32),
+) {
+    let (width, rows) = ((b.0 - a.0).abs(), (b.1 - a.1).abs());
+    let step = if b.0 < a.0 { -1 } else { 1 };
+    let down = b.1 >= a.1;
+
+    let (top, bottom) = (top.max(a.1.min(b.1)), bottom.min(a.1.max(b.1)));
+    if top > bottom {
+        return;
+    }
+
+    if rows == 0 {
+        f(top, 0, width, a.0, step);
+        return;
+    }
+
+    // Rows counted from `a`'s.
+    let mut row = if down { top - a.1 } else { a.1 - top };
+
+    if rows >= width {
+        // A point to a row: i is (2 i width + rows - 1) / (2 rows) across.
+        let mut across = Slope::new(row, 2 * width, rows - 1, 2 * rows);
+        for y in top..=bottom {
+            f(y, row, row, a.0 + step * across.value, step);
+            if down {
+                row += 1;
+                across.up();
+            } else {
+                row -= 1;
+                across.down();
+            }
+        }
+        return;
+    }
+
+    // Point i is on row (2 i rows + width - 1) / (2 width), rounded down, so
+    // row m begins at point (2 width m - width + 1) / (2 rows), rounded up;
+    // but the first row at 0, and the last ends at `width`.
+    let start = |m| Slope::new(m, 2 * width, 2 * rows - width, 2 * rows);
+    let mut run = |y, from: i32, to: i32| {
+        let from = from.max(0);
+        f(y, from, to.min(width), a.0 + step * from, step);
+    };
+
+    if down {
+        let mut next = start(row);
+        for y in top..=bottom {
+            let from = next.value;
+            next.up();
+            run(y, from, next.value - 1);
+        }
+    } else {
+        let mut here = start(row + 1);
+        for y in top..=bottom {
+            let after = here.value;
+            here.down();
+            run(y, here.value, after - 1);
+        }
+    }
+}
+
+/// An edge of a polygon, `x` rounded up at each row.
+#[derive(Clone, Copy, Debug, Default)]
+struct Edge {
+    /// Its rows: from below its top end to its bottom end.
+    first: i32,
+    last: i32,
+    /// The x of its top end, and how far its other end is from there.
+    x: i32,
+    dx: i32,
+    at: Slope,
+}
+
+impl Edge {
+    /// The edge between `a` and `b`, unless it is horizontal.
+    fn new(a: (i32, i32), b: (i32, i32)) -> Option<Self> {
+        let (top, bottom) = if a.1 < b.1 { (a, b) } else { (b, a) };
+
+        (top.1 != bottom.1).then(|| Edge {
+            first: top.1 + 1,
+            last: bottom.1,
+            x: top.0,
+            dx: bottom.0 - top.0,
+            at: Slope::default(),
+        })
+    }
+
+    /// Go to row `y`, one of its rows.
+    fn start(&mut self, y: i32) {
+        let den = self.last - self.first + 1;
+        self.at = Slope::new(y - self.first + 1, self.dx, den - 1, den);
+        self.at.value += self.x;
+    }
+}
+
+/// `d / len * (thickness / 2)`, rounded to nearest, where `len` is the length
+/// of `(dx, dy)`, and `d` is `dx`, `dy` or minus one of them.
+fn thick_offset(d: i32, (dx, dy): (i32, i32), thickness: u8) -> i32 {
+    // Rounded up to n if 2n - 1 <= m = |d| thickness / len.
+    let square = |v: i32| u64::from(v.unsigned_abs()).pow(2);
+    let (num, den) = (
+        square(d) * u64::from(thickness).pow(2),
+        square(dx) + square(dy),
+    );
+    let small = u32::try_from(num).ok().zip(u32::try_from(den).ok());
+    let (m2, exact) = match small {
+        Some((num, den)) => (num / den, num % den == 0),
+        None => ((num / den) as u32, num % den == 0),
+    };
+    let m = m2.isqrt();
+
+    if exact && m * m == m2 && m % 2 == 1 {
+        // Half-way: as floating point has it, as agon-vdp.
+        let len = f64::from(dx).hypot(f64::from(dy));
+        return (f64::from(d) / len * (f64::from(thickness) / 2.0)).round() as i32;
+    }
+
+    d.signum() * m.div_ceil(2) as i32
 }
 
 /// A span's ends after omitting its first and/or last pixel, as FabGL.
@@ -149,70 +551,46 @@ fn omit_ends(mut p1: i32, mut p2: i32, omit_first: bool, omit_last: bool) -> (i3
     (p1, p2)
 }
 
-/// The pixels of a line from `a` to `b`, in order: one per step along
-/// the longer axis, the other axis rounded to nearest, half-way toward
-/// `a` (as FabGL).
-pub(crate) fn line_points(a: (i32, i32), b: (i32, i32)) -> LinePoints {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let x_major = dx.abs() >= dy.abs();
-    let (major, minor) = if x_major { (dx, dy) } else { (dy, dx) };
-    let steps = major.abs();
-
-    LinePoints {
-        p: a,
-        left: steps + 1,
-        x_major,
-        major_step: major.signum(),
-        minor_step: minor.signum(),
-        // Step i is offset (2 i |minor| + steps - 1) / (2 steps) along the
-        // minor axis, rounded down: kept as a remainder, without dividing.
-        rem: steps - 1,
-        inc: 2 * minor.abs(),
-        den: 2 * steps,
-    }
+/// A row of a quarter of an ellipse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EllipseRow {
+    /// Its first and last pixels, counted from the centre.
+    first: i32,
+    last: i32,
+    /// Whether the outline goes on to the next row: it ends on this one
+    /// otherwise.
+    left: bool,
 }
 
-/// The points of [`line_points`].
-pub(crate) struct LinePoints {
-    p: (i32, i32),
-    left: i32,
-    x_major: bool,
-    major_step: i32,
-    minor_step: i32,
-    rem: i32,
-    inc: i32,
-    den: i32,
-}
+/// The rows of [`ellipse_quadrant`], from row `ry` down.
+fn ellipse_rows(rx: i32, ry: i32) -> Vec<EllipseRow> {
+    let mut rows = Vec::with_capacity(ry.clamp(0, 1 << 15) as usize + 1);
+    let mut first = 0;
+    let mut end = None;
 
-impl Iterator for LinePoints {
-    type Item = (i32, i32);
+    ellipse_quadrant(rx, ry, |x, _, left| {
+        first = end.map_or(x, |_| first);
+        end = Some(x);
 
-    #[inline]
-    fn next(&mut self) -> Option<(i32, i32)> {
-        if self.left == 0 {
-            return None;
+        if left {
+            rows.push(EllipseRow {
+                first,
+                last: x,
+                left,
+            });
+            end = None;
         }
+    });
 
-        self.left -= 1;
-        let p = self.p;
-
-        // inc <= den, so the minor offset grows by at most one a step.
-        self.rem += self.inc;
-        let minor = if self.rem >= self.den {
-            self.rem -= self.den;
-            self.minor_step
-        } else {
-            0
-        };
-
-        if self.x_major {
-            self.p = (p.0 + self.major_step, p.1 + minor);
-        } else {
-            self.p = (p.0 + minor, p.1 + self.major_step);
-        }
-
-        Some(p)
+    if let Some(last) = end {
+        rows.push(EllipseRow {
+            first,
+            last,
+            left: false,
+        });
     }
+
+    rows
 }
 
 /// The quarter of an ellipse with radii `rx`, `ry` where `x` and `y` are
@@ -220,7 +598,8 @@ impl Iterator for LinePoints {
 /// ("Getting raster ellipses right", 1992), as FabGL draws ellipses: each
 /// point, and whether the step after it moves `y` (down a row). Its sums
 /// are 32-bit, and wrap, as FabGL's, so huge ellipses come out the same.
-fn ellipse_quadrant(rx: i32, ry: i32) -> Vec<(i32, i32, bool)> {
+#[inline(always)]
+fn ellipse_quadrant(rx: i32, ry: i32, mut f: impl FnMut(i32, i32, bool)) {
     let (a2, b2) = (rx.wrapping_mul(rx), ry.wrapping_mul(ry));
 
     // How far inside the ellipse a point must be to step in x alone, in
@@ -234,7 +613,6 @@ fn ellipse_quadrant(rx: i32, ry: i32) -> Vec<(i32, i32, bool)> {
     let mut t = a2.wrapping_neg().wrapping_mul(y);
     let mut dxt = 0i32;
     let mut dyt = (-2i32).wrapping_mul(a2).wrapping_mul(y);
-    let mut points = Vec::new();
 
     while y >= 0 && x <= rx {
         let step_x = |x: &mut i32, t: &mut i32, dxt: &mut i32| {
@@ -244,12 +622,12 @@ fn ellipse_quadrant(rx: i32, ry: i32) -> Vec<(i32, i32, bool)> {
         };
 
         if t.wrapping_add(b2.wrapping_mul(x)) <= in_x || t.wrapping_add(a2.wrapping_mul(y)) <= top {
-            points.push((x, y, false));
+            f(x, y, false);
             step_x(&mut x, &mut t, &mut dxt);
             continue;
         }
 
-        points.push((x, y, true));
+        f(x, y, true);
         if t.wrapping_sub(a2.wrapping_mul(y)) <= in_y {
             step_x(&mut x, &mut t, &mut dxt);
         }
@@ -258,8 +636,6 @@ fn ellipse_quadrant(rx: i32, ry: i32) -> Vec<(i32, i32, bool)> {
         dyt = dyt.wrapping_add(a2.wrapping_mul(2));
         t = t.wrapping_add(dyt);
     }
-
-    points
 }
 
 /// Where row `dy` (from the centre) of a sheared ellipse with radii `a`,
@@ -409,6 +785,84 @@ impl Rows {
     }
 }
 
+/// [`sheared_row_ends`] row after row, for ellipses that are not too large:
+/// each end is found from the one before without a division or a square
+/// root.
+///
+/// The right end is the last `x` where `u = 2 b x - p`, with `p = b - 2 shear
+/// dy`, is at most the square root of `m4 = 4 a^2 (b^2 - dy^2)`; the left
+/// the last where `-u` is at least that.
+struct ShearedEnds {
+    dy: i32,
+    m4: i32,
+    /// `2 b`, `2 shear` and `4 a^2`.
+    q: i32,
+    turn: i32,
+    a4: i32,
+    /// `x` and `-u` for the left end, `x` and `u` for the right.
+    left: (i32, i32),
+    right: (i32, i32),
+}
+
+impl ShearedEnds {
+    /// Starting at row `dy`; `None` if it could take more than 32 bits.
+    fn new(a: i32, b: i32, shear: i32, dy: i32) -> Option<Self> {
+        const LIMIT: i32 = 1 << 10;
+        if !(0..LIMIT).contains(&a) || !(1..LIMIT).contains(&b) || a * b >= 1 << 14 {
+            return None;
+        }
+        if shear.abs() >= LIMIT || dy.abs() > b {
+            return None;
+        }
+
+        let (q, p) = (2 * b, b - 2 * shear * dy);
+        let (left, right) = sheared_row_ends(a, b, shear, dy);
+
+        Some(ShearedEnds {
+            dy,
+            m4: 4 * a * a * (b * b - dy * dy),
+            q,
+            turn: 2 * shear,
+            a4: 4 * a * a,
+            left: (left, p - q * left),
+            right: (right, q * right - p),
+        })
+    }
+
+    /// The ends of the next row down.
+    #[inline(always)]
+    fn below(&mut self) -> (i32, i32) {
+        self.m4 -= self.a4 * (2 * self.dy + 1);
+        self.dy += 1;
+
+        let (q, m4) = (self.q, self.m4);
+        // The square is less than 2^31: see `new`.
+        let left_of = |u: i32| u >= 0 && u * u >= m4;
+        let (mut x, mut u) = self.left;
+        u -= self.turn;
+        while left_of(u - q) {
+            (x, u) = (x + 1, u - q);
+        }
+        while !left_of(u) {
+            (x, u) = (x - 1, u + q);
+        }
+        self.left = (x, u);
+
+        let within = |u: i32| u <= 0 || u * u <= m4;
+        let (mut x, mut u) = self.right;
+        u += self.turn;
+        while within(u + q) {
+            (x, u) = (x + 1, u + q);
+        }
+        while !within(u) {
+            (x, u) = (x - 1, u - q);
+        }
+        self.right = (x, u);
+
+        (self.left.0, self.right.0)
+    }
+}
+
 /// Visit the rows of a sheared ellipse ([`RustyVdp::draw_sheared_ellipse`])
 /// that are in `rows` (from its centre): `f(dy, left, right)`, with the
 /// first and last pixel of the row's left and of its right side. Each side
@@ -425,8 +879,6 @@ fn sheared_rows(
         return;
     }
 
-    let ends = |dy: i32| (dy.abs() <= b).then(|| sheared_row_ends(a, b, shear, dy));
-
     // Row `dy`'s side, whose end is `end`, drawn towards `next`, that of a
     // neighbour: half the pixels between, the odd one going to the inner
     // row of the two.
@@ -440,11 +892,15 @@ fn sheared_rows(
         }
     };
 
-    let mut above = ends(first - 1);
+    let mut above = (first > -b).then(|| sheared_row_ends(a, b, shear, first - 1));
     let mut here = sheared_row_ends(a, b, shear, first);
+    let mut next = ShearedEnds::new(a, b, shear, first);
 
     for dy in first..=last {
-        let below = ends(dy + 1);
+        let below = (dy < b).then(|| match &mut next {
+            Some(next) => next.below(),
+            None => sheared_row_ends(a, b, shear, dy + 1),
+        });
         let (mut left, mut right) = ((here.0, here.0), (here.1, here.1));
 
         // An outline leaves out the pixels between rows 0 and 1.
@@ -484,101 +940,50 @@ impl<H: Hal> RustyVdp<H> {
         }
     }
 
-    /// Paint pixels `x0..=x1` (either order) of row `y`.
-    pub(crate) fn paint_span(&mut self, y: i32, x0: i32, x1: i32, pen: Pen) {
-        let c = pen.clip;
-        if y < c.y1 || y > c.y2 || pen.paint == PAINT_NOOP {
-            return;
-        }
-
-        let (x0, x1) = (x0.min(x1).max(c.x1), x0.max(x1).min(c.x2));
-        if x0 > x1 {
-            return;
-        }
-
-        let (x, y, w) = (x0 as u16, y as u16, (x1 - x0 + 1) as u16);
+    /// The screen, to paint a shape on with `pen`. Sprites are hidden.
+    #[inline]
+    pub(crate) fn canvas(&mut self, pen: Pen) -> Canvas<'_, H> {
         self.hide_sprites();
 
-        match pen.paint {
-            PAINT_SET => self.hal.video_fill_rect(x, y, w, 1, pen.pixel),
-            PAINT_XOR => self.hal.video_xor_rect(x, y, w, 1, pen.pixel),
-            PAINT_INVERT => self.hal.video_xor_rect(x, y, w, 1, pen.mask),
-            _ => {
-                let mut row = vec![0; usize::from(w)];
-                self.hal.video_read_span(x, y, &mut row);
-                for p in &mut row {
-                    *p = pen.apply(*p);
-                }
+        if self.hal.video_packed_row(0).is_none() {
+            return Canvas {
+                screen: Screen::Spans(&mut self.hal),
+                pen,
+                brush: pen.brush(8),
+                shift: 3,
+            };
+        }
 
-                self.hal.video_write_span(x, y, &row);
-            }
+        let (bpp, screen) = match self.hal.video_rows() {
+            Some((bpp, rows)) => (bpp, Screen::Packed(rows)),
+            None => (8, Screen::Off),
+        };
+
+        Canvas {
+            screen,
+            pen,
+            brush: pen.brush(bpp),
+            shift: bpp.trailing_zeros(),
         }
     }
 
-    /// Paint one pixel.
+    /// Paint pixels `x0..=x1` (either order) of row `y`.
+    pub(crate) fn paint_span(&mut self, y: i32, x0: i32, x1: i32, pen: Pen) {
+        self.canvas(pen).span(y, x0.min(x1), x0.max(x1));
+    }
+
     pub(crate) fn paint_pixel(&mut self, x: i32, y: i32, pen: Pen) {
-        self.paint_span(y, x, x, pen);
-    }
-
-    /// Paint each of `points`, as many times as it comes: runs of
-    /// horizontal neighbours on a row go as one span. Each pixel is still
-    /// painted once per occurrence, so the result is the same as painting
-    /// them one by one, in any plotting mode.
-    pub(crate) fn paint_points(&mut self, points: impl IntoIterator<Item = (i32, i32)>, pen: Pen) {
-        let mut run: Option<(i32, i32, i32, i32)> = None; // y, first x, last x, step
-        for (x, y) in points {
-            if let Some((ry, x0, x1, step)) = run {
-                let d = x - x1;
-                if ry == y && (d == 1 || d == -1) && (step == 0 || step == d) {
-                    run = Some((ry, x0, x, d));
-                    continue;
-                }
-                self.paint_span(ry, x0, x1, pen);
-            }
-
-            run = Some((y, x, x, 0));
-        }
-
-        if let Some((y, x0, x1, _)) = run {
-            self.paint_span(y, x0, x1, pen);
-        }
+        self.canvas(pen).pixel(x, y);
     }
 
     /// Paint rectangle `r` (in either corner order).
     pub(crate) fn paint_rect(&mut self, r: Rect, pen: Pen) {
-        self.hide_sprites();
-
-        let r = Rect::new(
+        self.canvas(pen).rect(Rect::new(
             r.x1.min(r.x2),
             r.y1.min(r.y2),
             r.x1.max(r.x2),
             r.y1.max(r.y2),
-        );
-
-        let Some(r) = r.intersect(&pen.clip) else {
-            return;
-        };
-
-        if pen.reads() {
-            for y in r.y1..=r.y2 {
-                self.paint_span(y, r.x1, r.x2, pen);
-            }
-            return;
-        }
-
-        let (x, y, w, h) = (
-            r.x1 as u16,
-            r.y1 as u16,
-            r.width() as u16,
-            r.height() as u16,
-        );
-
-        match pen.paint {
-            PAINT_SET => self.hal.video_fill_rect(x, y, w, h, pen.pixel),
-            PAINT_XOR => self.hal.video_xor_rect(x, y, w, h, pen.pixel),
-            PAINT_INVERT => self.hal.video_xor_rect(x, y, w, h, pen.mask),
-            _ => {}
-        }
+        ));
     }
 
     /// Draw a line from `a` to `b`, without its first or last pixel if
@@ -600,15 +1005,7 @@ impl<H: Hal> RustyVdp<H> {
         }
 
         if dotted {
-            // Omitted points are skipped, and use no bits of the pattern.
-            let mut line = self.graphics.line;
-            let dots = line_points(a, b).filter(|&(x, y)| {
-                let skip = ((x, y) == a && omit_first) || ((x, y) == b && omit_last);
-                !skip && line.next_dot()
-            });
-
-            self.paint_points(dots, pen);
-            self.graphics.line = line;
+            self.draw_dotted_line(a, b, omit_first, omit_last, pen);
             return;
         }
 
@@ -630,7 +1027,65 @@ impl<H: Hal> RustyVdp<H> {
             (a, b)
         };
 
-        self.paint_points(line_points(a, b), pen);
+        let rows = (pen.clip.y1, pen.clip.y2);
+        let (mut canvas, mut batch) = (self.canvas(pen), Batch::new());
+        line_rows(a, b, rows, |y, i0, i1, x, step| {
+            let end = x + step * (i1 - i0);
+            batch.push(&mut canvas, y, x.min(end), x.max(end));
+        });
+        batch.finish(&mut canvas);
+    }
+
+    /// Draw the pixels of a line that the dot-dash pattern has set. Points
+    /// omitted are skipped, and use no bits of the pattern.
+    fn draw_dotted_line(
+        &mut self,
+        a: (i32, i32),
+        b: (i32, i32),
+        omit_first: bool,
+        omit_last: bool,
+        pen: Pen,
+    ) {
+        let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs());
+        let first = i32::from(omit_first || (omit_last && steps == 0));
+        let last = steps - i32::from(omit_last && steps > 0);
+        if first > last {
+            return;
+        }
+
+        let line = &mut self.graphics.line;
+        let pattern = u64::from_be_bytes(line.pattern);
+        // With no length every pixel is drawn: as one bit, set.
+        let (pattern, length) = match line.length {
+            0 => (!0, 1),
+            n => (pattern, i32::from(n)),
+        };
+
+        // The bit that the line's point 0 has, or would.
+        let start = i32::from(line.offset) % length - first + length;
+        if line.length != 0 {
+            line.offset = ((start + last + 1) % length) as u8;
+        }
+
+        let rows = (pen.clip.y1, pen.clip.y2);
+        let mut canvas = self.canvas(pen);
+        line_rows(a, b, rows, |y, i0, i1, x, step| {
+            let (from, to) = (i0.max(first), i1.min(last));
+            let mut x = x + step * (from - i0);
+            let mut bit = (start + from) % length;
+
+            for _ in from..=to {
+                if pattern << bit >> 63 != 0 {
+                    canvas.pixel(x, y);
+                }
+
+                x += step;
+                bit += 1;
+                if bit == length {
+                    bit = 0;
+                }
+            }
+        });
     }
 
     /// Fill the polygon with corners `points` (in order), as FabGL: row
@@ -642,39 +1097,107 @@ impl<H: Hal> RustyVdp<H> {
             return;
         }
 
-        let ys = points.iter().map(|p| p.1);
-        let (top, bottom) = (ys.clone().min().unwrap_or(0), ys.max().unwrap_or(0));
-        let (top, bottom) = (top.max(pen.clip.y1 - 1), bottom.min(pen.clip.y2));
+        // Few points, as nearly all shapes have, need no allocation.
+        let mut few = [Edge::default(); 4];
+        let mut many = Vec::new();
+        let ends = points.iter().zip(points.iter().cycle().skip(1));
+        let all = ends.filter_map(|(&a, &b)| Edge::new(a, b));
 
-        let mut crossings: Vec<i32> = Vec::new();
-        for y in top + 1..=bottom {
-            crossings.clear();
-            for (i, &(x0, y0)) in points.iter().enumerate() {
-                let (x1, y1) = points[(i + 1) % points.len()];
-                if y0 == y1 || y <= y0.min(y1) || y > y0.max(y1) {
-                    continue;
+        let edges: &mut [Edge] = if points.len() <= few.len() {
+            let mut n = 0;
+            for edge in all {
+                few[n] = edge;
+                n += 1;
+            }
+            &mut few[..n]
+        } else {
+            many.extend(all);
+            &mut many
+        };
+
+        let Some(top) = edges.iter().map(|e| e.first).min() else {
+            return;
+        };
+        let (top, bottom) = (top.max(pen.clip.y1), pen.clip.y2);
+
+        let mut canvas = self.canvas(pen);
+        let (mut few, mut many) = ([0; 8], Vec::new());
+        let crossings: &mut [i32] = if edges.len() <= few.len() {
+            &mut few
+        } else {
+            many.resize(edges.len(), 0);
+            &mut many
+        };
+        let mut spans = [(0, -1); Batch::SIZE];
+        let mut y = top;
+
+        while y <= bottom {
+            // The edges on this row, moved to the front, and the last row
+            // that has the same ones.
+            let (mut n, mut last) = (0, bottom);
+            for i in 0..edges.len() {
+                let e = &mut edges[i];
+                if e.first > y {
+                    last = last.min(e.first - 1);
+                } else if e.last >= y {
+                    last = last.min(e.last);
+                    if y == e.first || y == top {
+                        e.start(y);
+                    }
+
+                    edges.swap(n, i);
+                    n += 1;
                 }
-
-                // ceil(x0 + (x1 - x0) * (y - y0) / (y1 - y0)).
-                let (num, den) = (i64::from(x1 - x0) * i64::from(y - y0), i64::from(y1 - y0));
-                let (num, den) = if den < 0 { (-num, -den) } else { (num, den) };
-                crossings
-                    .push(x0 + num.div_euclid(den) as i32 + i32::from(num.rem_euclid(den) != 0));
             }
 
-            crossings.sort_unstable();
-            for pair in crossings.chunks_exact(2) {
-                if pair[1] > pair[0] {
-                    self.paint_span(y, pair[0], pair[1] - 1, pen);
+            if let [a, b] = &mut edges[..n] {
+                let mut from = y;
+                while from <= last {
+                    let n = (last - from + 1).min(Batch::SIZE as i32);
+                    let spans = &mut spans[..n as usize];
+
+                    // An edge at a time: there is little to keep track of.
+                    let mut at = a.at;
+                    for span in spans.iter_mut() {
+                        span.0 = at.value;
+                        at.up();
+                    }
+                    a.at = at;
+
+                    let mut at = b.at;
+                    for span in spans.iter_mut() {
+                        let (x, other) = (at.value, span.0);
+                        *span = (x.min(other), x.max(other) - 1);
+                        at.up();
+                    }
+                    b.at = at;
+
+                    canvas.spans(from, spans);
+                    from += n;
+                }
+            } else if n > 0 {
+                for y in y..=last {
+                    // In order: they mostly are, from the row before.
+                    for (i, e) in edges[..n].iter_mut().enumerate() {
+                        let x = e.at.value;
+                        e.at.up();
+
+                        let mut to = i;
+                        while to > 0 && crossings[to - 1] > x {
+                            crossings[to] = crossings[to - 1];
+                            to -= 1;
+                        }
+                        crossings[to] = x;
+                    }
+
+                    let (pairs, _) = crossings[..n].as_chunks::<2>();
+                    for &[x0, x1] in pairs {
+                        canvas.span(y, x0, x1 - 1);
+                    }
                 }
             }
-        }
-    }
 
-    /// Fill each row `y` of `rows` from `l` to `r`, once.
-    fn paint_rows(&mut self, rows: &[(i32, i32, i32)], pen: Pen) {
-        for &(y, l, r) in rows {
-            self.paint_span(y, l, r, pen);
+            y = last + 1;
         }
     }
 
@@ -683,16 +1206,14 @@ impl<H: Hal> RustyVdp<H> {
     /// so odd thicknesses come out one wider), filled. Zero-length thick
     /// lines draw nothing.
     fn draw_thick_line(&mut self, a: (i32, i32), b: (i32, i32), thickness: u8, pen: Pen) {
-        let (dx, dy) = (f64::from(b.0 - a.0), f64::from(b.1 - a.1));
-        let len = dx.hypot(dy);
-        if len == 0.0 {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        if (dx, dy) == (0, 0) {
             return;
         }
 
-        let half = f64::from(thickness) / 2.0;
         let (ox, oy) = (
-            (-dy / len * half).round() as i32,
-            (dx / len * half).round() as i32,
+            thick_offset(-dy, (dx, dy), thickness),
+            thick_offset(dx, (dx, dy), thickness),
         );
 
         self.fill_polygon(
@@ -715,31 +1236,47 @@ impl<H: Hal> RustyVdp<H> {
     /// than its width (so a zero-sized one is 2 pixels).
     pub(crate) fn draw_circle(&mut self, cx: i32, cy: i32, w: i32, h: i32, fill: bool, pen: Pen) {
         let (rx, ry) = (w / 2, h / 2);
-        let quadrant = ellipse_quadrant(rx, ry);
+        let rows = ellipse_rows(rx, ry);
+        let mut canvas = self.canvas(pen);
+
+        // The rows go from `ry` down to 0 or more: the top half as it comes,
+        // then the bottom half backwards.
+        let up = |i: usize| ry - i as i32;
+        let mut batch = Batch::new();
 
         if !fill {
-            // A mirror image at a time, so that runs along rows go as spans.
-            for (sx, sy) in [(-1, -1), (-1, 1), (1, -1), (1, 1)] {
-                let points = quadrant.iter().map(|&(x, y, _)| (cx + sx * x, cy + sy * y));
-                self.paint_points(points, pen);
+            // Its left side, then its right.
+            for side in [-1, 1] {
+                let mut paint = |y, row: &EllipseRow| {
+                    let (a, b) = (cx + side * row.first, cx + side * row.last);
+                    batch.push(&mut canvas, y, a.min(b), a.max(b));
+                };
+
+                for (i, row) in rows.iter().enumerate() {
+                    paint(cy - up(i), row);
+                }
+                for (i, row) in rows.iter().enumerate().rev() {
+                    paint(cy + up(i), row);
+                }
             }
+
+            batch.finish(&mut canvas);
             return;
         }
 
-        let spans: Vec<_> = quadrant
-            .iter()
-            .filter(|p| p.2)
-            .flat_map(|&(x, y, _)| {
-                let below = (y != 0).then_some((cy + y, cx - x, cx + x));
-                [Some((cy - y, cx - x, cx + x)), below]
-            })
-            .flatten()
-            .collect();
-
-        self.paint_rows(&spans, pen);
+        let filled = |&(_, row): &(usize, &EllipseRow)| row.left;
+        for (i, row) in rows.iter().enumerate().filter(filled) {
+            batch.push(&mut canvas, cy - up(i), cx - row.last, cx + row.last);
+        }
+        for (i, row) in rows.iter().enumerate().rev().filter(filled) {
+            if up(i) != 0 {
+                batch.push(&mut canvas, cy + up(i), cx - row.last, cx + row.last);
+            }
+        }
+        batch.finish(&mut canvas);
 
         if ry == 0 {
-            self.paint_span(cy, cx - rx, cx + rx + 1, pen);
+            canvas.span(cy, cx - rx, cx + rx + 1);
         }
     }
 
@@ -769,6 +1306,8 @@ impl<H: Hal> RustyVdp<H> {
 
         // Only the rows that show.
         let rows = pen.clip.y1 - cy..=pen.clip.y2 - cy;
+        let mut canvas = self.canvas(pen);
+        let (mut lefts, mut rights) = (Batch::new(), Batch::new());
         sheared_rows((a, b, shear), rows, fill, |dy, left, right| {
             let y = cy + dy;
             let (first, last) = (left.0.min(right.0), left.1.max(right.1));
@@ -776,12 +1315,15 @@ impl<H: Hal> RustyVdp<H> {
             // The sides run into each other, or the row is filled: paint
             // each pixel once.
             if fill || (left.1 + 1 >= right.0 && right.1 + 1 >= left.0) {
-                self.paint_span(y, cx + first, cx + last, pen);
+                lefts.push(&mut canvas, y, cx + first, cx + last);
             } else {
-                self.paint_span(y, cx + left.0, cx + left.1, pen);
-                self.paint_span(y, cx + right.0, cx + right.1, pen);
+                lefts.push(&mut canvas, y, cx + left.0, cx + left.1);
+                rights.push(&mut canvas, y, cx + right.0, cx + right.1);
             }
         });
+
+        lefts.finish(&mut canvas);
+        rights.finish(&mut canvas);
     }
 
     /// Fill along row `y` from `x` (clipped to the pen's rectangle): right,
@@ -1013,8 +1555,9 @@ impl<H: Hal> RustyVdp<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{TestHal, booted_vdp};
 
-    /// The original `line_points`, dividing at every step.
+    /// Every point of a line, dividing at each step.
     fn line_points_reference(a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let steps = dx.abs().max(dy.abs());
@@ -1038,25 +1581,334 @@ mod tests {
             .collect()
     }
 
+    const CLIP: Rect = Rect {
+        x1: 20,
+        y1: 30,
+        x2: 290,
+        y2: 200,
+    };
+
+    /// What `points` paint in XOR on the screen, clipped to [`CLIP`].
+    fn xored(points: impl IntoIterator<Item = (i32, i32)>) -> Vec<bool> {
+        let mut screen = vec![false; 320 * 240];
+        for (x, y) in points {
+            if (CLIP.x1..=CLIP.x2).contains(&x) && (CLIP.y1..=CLIP.y2).contains(&y) {
+                screen[(y * 320 + x) as usize] ^= true;
+            }
+        }
+        screen
+    }
+
+    /// Check what `draw` draws, in XOR so that each pixel counts as often as
+    /// it is painted, against `points`.
+    fn check(
+        vdp: &mut RustyVdp<TestHal>,
+        what: &str,
+        points: impl IntoIterator<Item = (i32, i32)>,
+        draw: impl Fn(&mut RustyVdp<TestHal>, Pen),
+    ) {
+        let pen = Pen {
+            pixel: 0x3f,
+            paint: PAINT_XOR,
+            mask: 0x3f,
+            clip: CLIP,
+        };
+
+        draw(vdp, pen);
+        let mut got = Vec::with_capacity(320 * 240);
+        for y in 0..240 {
+            let row = vdp.hal.video_packed_row(y).unwrap();
+            got.extend((0..320).map(|x| packed::pixel(row.words, row.bpp, x) != 0));
+        }
+
+        let want = xored(points);
+        let wrong = (0..want.len()).find(|&i| want[i] != got[i]);
+        assert_eq!(wrong.map(|i| (i % 320, i / 320)), None, "{what}");
+
+        // The screen is clear again for the next.
+        draw(vdp, pen);
+    }
+
+    /// Points on and off the screen.
+    fn some_points(n: usize) -> impl Iterator<Item = (i32, i32)> {
+        let mut seed = 12345u32;
+        core::iter::repeat_with(move || {
+            let mut next = |range: u32| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (seed >> 12) % range
+            };
+            (next(420) as i32 - 50, next(340) as i32 - 50)
+        })
+        .take(n)
+    }
+
     #[test]
-    fn line_points_match_the_dividing_version() {
-        let mut lines = vec![((0, 0), (0, 0)), ((5, 5), (5, 5))];
+    fn line_rows_match_every_point() {
+        let mut lines = vec![((5, 5), (5, 5))];
         for dx in -40..=40 {
             for dy in -40..=40 {
                 lines.push(((7, -3), (7 + dx, -3 + dy)));
             }
         }
-
         lines.push(((-30000, 20000), (30000, -20000)));
         lines.push(((0, 0), (1, 32000)));
+        lines.push(((32767, -32768), (-32768, 32767)));
 
         for (a, b) in lines {
-            assert_eq!(
-                line_points(a, b).collect::<Vec<_>>(),
-                line_points_reference(a, b),
-                "{a:?} -> {b:?}"
-            );
+            for (top, bottom) in [(-40000, 40000), (-9, 4), (2, 2)] {
+                let mut got = Vec::new();
+                let mut count = 0;
+                let mut last = top - 1;
+                line_rows(a, b, (top, bottom), |y, i0, i1, x, step| {
+                    assert!(y > last && i0 <= i1);
+                    last = y;
+                    for i in i0..=i1 {
+                        got.push((i, (x + step * (i - i0), y)));
+                    }
+                    count += 1;
+                });
+                got.sort_unstable();
+
+                let want: Vec<_> = (0..)
+                    .zip(line_points_reference(a, b))
+                    .filter(|(_, p)| (top..=bottom).contains(&p.1))
+                    .collect();
+                assert!(got == want, "{a:?} -> {b:?}, rows {top}..={bottom}");
+            }
         }
+    }
+
+    #[test]
+    fn lines_match_their_points() {
+        let vdp = &mut booted_vdp(&[]);
+        let ends: Vec<_> = some_points(800).collect();
+
+        for (n, ends) in ends.chunks_exact(2).enumerate() {
+            let (a, mut b) = (ends[0], ends[1]);
+            match n % 8 {
+                0 => b.0 = a.0,
+                1 => b.1 = a.1,
+                2 => b = a,
+                _ => {}
+            }
+
+            let (omit_first, omit_last) = (n & 16 != 0, n & 32 != 0);
+            let mut style = LineStyle::default();
+            style.set_pattern([0xA7, 0x31, 0xFF, 0x00, 0x5A, 0x93, 0x0F, 0xE1]);
+            style.set_pattern_length([1, 5, 8, 13, 64, 33][n % 6]);
+            if n % 11 == 0 {
+                // Solid.
+                style.set_pattern_length(0);
+            }
+            style.offset = (n % 64) as u8;
+
+            let mut after = style;
+            let points: Vec<_> = line_points_reference(a, b)
+                .into_iter()
+                .filter(|&p| {
+                    let skip = (p == a && omit_first) || (p == b && omit_last);
+                    !skip && after.next_dot()
+                })
+                .collect();
+
+            let what = format!("{a:?} -> {b:?}, {style:?}, omit {omit_first} {omit_last}");
+            check(vdp, &what, points, |v, pen| {
+                v.graphics.line = style;
+                v.draw_line(a, b, omit_first, omit_last, true, pen);
+            });
+
+            let steps = (a.0 - b.0).abs().max((a.1 - b.1).abs());
+            let drawn = steps + 1 > i32::from(omit_first) + i32::from(omit_last) || steps > 0;
+            if drawn && !(steps == 0 && (omit_first || omit_last)) {
+                assert_eq!(vdp.graphics.line.offset, after.offset, "{what}");
+            }
+
+            vdp.graphics.line = LineStyle::default();
+            check(vdp, &what, line_points_reference(a, b), |v, pen| {
+                v.draw_line(a, b, false, false, false, pen);
+            });
+        }
+    }
+
+    /// The rows of a filled polygon, dividing for every edge on every row.
+    fn polygon_reference(points: &[(i32, i32)]) -> Vec<(i32, i32)> {
+        let mut pixels = Vec::new();
+        for y in CLIP.y1..=CLIP.y2 {
+            let mut crossings = Vec::new();
+            for (i, &(x0, y0)) in points.iter().enumerate() {
+                let (x1, y1) = points[(i + 1) % points.len()];
+                if y0 == y1 || y <= y0.min(y1) || y > y0.max(y1) {
+                    continue;
+                }
+
+                // ceil(x0 + (x1 - x0) * (y - y0) / (y1 - y0)).
+                let (num, den) = (i64::from(x1 - x0) * i64::from(y - y0), i64::from(y1 - y0));
+                let (num, den) = if den < 0 { (-num, -den) } else { (num, den) };
+                crossings
+                    .push(x0 + num.div_euclid(den) as i32 + i32::from(num.rem_euclid(den) != 0));
+            }
+
+            crossings.sort_unstable();
+            for pair in crossings.chunks(2) {
+                pixels.extend((pair[0].max(-9)..pair[1].min(400)).map(|x| (x, y)));
+            }
+        }
+        pixels
+    }
+
+    #[test]
+    fn polygons_match_dividing_at_every_row() {
+        let vdp = &mut booted_vdp(&[]);
+
+        for n in [3, 4, 5, 8] {
+            let points: Vec<_> = some_points(n * 150).collect();
+            for (i, points) in points.chunks_exact(n).enumerate() {
+                let mut points = points.to_vec();
+                match i % 5 {
+                    0 => points[1].1 = points[0].1,
+                    1 => points[2] = points[0],
+                    2 => points[0] = (points[0].0 * 90, points[0].1 * 80),
+                    _ => {}
+                }
+
+                check(
+                    vdp,
+                    &format!("{points:?}"),
+                    polygon_reference(&points),
+                    |v, pen| v.fill_polygon(&points, pen),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn thick_line_offsets_match_floating_point() {
+        for dx in -90..=90 {
+            for dy in (-90..=90).chain([-3000, 20001]) {
+                if (dx, dy) == (0, 0) {
+                    continue;
+                }
+
+                let len = f64::from(dx).hypot(f64::from(dy));
+                for thickness in [2, 3, 4, 5, 10, 13, 255] {
+                    let half = f64::from(thickness) / 2.0;
+                    for d in [-dy, dx] {
+                        assert_eq!(
+                            thick_offset(d, (dx, dy), thickness),
+                            (f64::from(d) / len * half).round() as i32,
+                            "{d} of {dx}, {dy}, {thickness}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn circles_match_every_point() {
+        let vdp = &mut booted_vdp(&[]);
+        let sizes = (0..70).map(|w| (w, w)).chain([
+            (9, 4),
+            (4, 9),
+            (1, 30),
+            (30, 1),
+            (0, 7),
+            (7, 0),
+            (200, 90),
+            (500, 300),
+            (301, 77),
+        ]);
+
+        for (w, h) in sizes {
+            let (cx, cy) = (150, 100);
+            let (rx, ry) = (w / 2, h / 2);
+            let mut quadrant = Vec::new();
+            ellipse_quadrant(rx, ry, |x, y, left| quadrant.push((x, y, left)));
+
+            let outline = [(-1, -1), (-1, 1), (1, -1), (1, 1)]
+                .into_iter()
+                .flat_map(|(sx, sy)| quadrant.iter().map(move |p| (cx + sx * p.0, cy + sy * p.1)));
+            check(vdp, &format!("outline {w} x {h}"), outline, |v, pen| {
+                v.draw_circle(cx, cy, w, h, false, pen);
+            });
+
+            let mut fill = Vec::new();
+            for &(x, y, _) in quadrant.iter().filter(|p| p.2) {
+                fill.extend((cx - x..=cx + x).map(|x| (x, cy - y)));
+                if y != 0 {
+                    fill.extend((cx - x..=cx + x).map(|x| (x, cy + y)));
+                }
+            }
+            if ry == 0 {
+                fill.extend((cx - rx..=cx + rx + 1).map(|x| (x, cy)));
+            }
+            check(vdp, &format!("filled {w} x {h}"), fill, |v, pen| {
+                v.draw_circle(cx, cy, w, h, true, pen);
+            });
+        }
+    }
+
+    #[test]
+    fn brushes_match_pens() {
+        for bpp in [1u8, 2, 4, 8] {
+            let mask = if bpp == 8 { 0x3f } else { (1u8 << bpp) - 1 };
+            for paint in 0..8 {
+                for pixel in 0..=mask {
+                    let pen = Pen {
+                        pixel,
+                        paint,
+                        mask,
+                        clip: CLIP,
+                    };
+                    let brush = pen.brush(bpp);
+
+                    for old in 0..=mask {
+                        let mut words = vec![0; 2 * usize::from(bpp)];
+                        packed::fill(&mut words, bpp, 0, 64, old);
+
+                        for (x0, x1) in [(3, 3), (1, 30), (31, 32), (0, 63), (5, 61)] {
+                            let mut words = words.clone();
+                            let shift = bpp.trailing_zeros();
+                            packed::paint(&mut words, shift, x0, x1, brush);
+
+                            for x in 0..64 {
+                                let painted = (x0..=x1).contains(&x);
+                                let want = if painted { pen.apply(old) } else { old };
+                                assert_eq!(
+                                    packed::pixel(&words, bpp, x),
+                                    want,
+                                    "{pen:?} at {bpp} bpp over {old}: {x} of {x0}..={x1}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sheared_ends_step_to_the_next_row() {
+        let mut cases = 0;
+        for a in (0..=66).step_by(3).chain([160, 1023]) {
+            for b in (1..=66).step_by(5).chain([102, 409, 1023]) {
+                for shear in (-70..=70).step_by(7).chain([-1023, 319, 1023]) {
+                    let Some(mut ends) = ShearedEnds::new(a, b, shear, -b) else {
+                        continue;
+                    };
+                    for dy in -b + 1..=b {
+                        assert_eq!(
+                            ends.below(),
+                            sheared_row_ends(a, b, shear, dy),
+                            "a {a} b {b} shear {shear} dy {dy}"
+                        );
+                        cases += 1;
+                    }
+                }
+            }
+        }
+
+        assert!(cases > 100_000);
     }
 
     #[test]
@@ -1167,10 +2019,9 @@ mod tests {
     #[test]
     fn ellipse_quadrants() {
         let points = |rx, ry| -> Vec<(i32, i32)> {
-            ellipse_quadrant(rx, ry)
-                .iter()
-                .map(|p| (p.0, p.1))
-                .collect()
+            let mut points = Vec::new();
+            ellipse_quadrant(rx, ry, |x, y, _| points.push((x, y)));
+            points
         };
 
         // As agon-vdp: radius 4 has a corner where the regions meet, 5

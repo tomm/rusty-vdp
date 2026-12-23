@@ -16,10 +16,12 @@
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
+use crate::draw::Pen;
 use crate::font::{FONT_ASCENT, FONT_HEIGHT, FONT_WIDTH, Font};
+use crate::packed::{Brush, GlyphPaint};
 use crate::teletext::Teletext;
 use crate::video::Rgb222;
-use crate::{Hal, RustyVdp, graphics_log};
+use crate::{Hal, RustyVdp, graphics_log, packed};
 
 /// Cursor flash phase (agon-vdp's `CURSOR_PHASE`).
 pub const CURSOR_PHASE: Duration = Duration::from_millis(640);
@@ -665,6 +667,16 @@ impl CursorFlash {
     }
 }
 
+/// Characters being plotted one beside another ([`RustyVdp::start_run`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TextRun {
+    /// Where the next goes, and the last place one can.
+    x: i32,
+    y: i32,
+    end: i32,
+    paint: GlyphPaint,
+}
+
 impl<H: Hal> RustyVdp<H> {
     /// The screen as a [`Rect`].
     pub(crate) fn screen_rect(&self) -> Rect {
@@ -678,19 +690,9 @@ impl<H: Hal> RustyVdp<H> {
 
     /// Fill `r`, clipped to `clip` and the screen, with `colour`.
     pub(crate) fn fill_clipped(&mut self, r: Rect, clip: Rect, colour: Rgb222) {
-        self.hide_sprites();
-        if let Some(r) = r
-            .intersect(&clip)
-            .and_then(|r| r.intersect(&self.screen_rect()))
-        {
-            let pixel = self.palette.pixel(colour);
-            self.hal.video_fill_rect(
-                r.x1 as u16,
-                r.y1 as u16,
-                r.width() as u16,
-                r.height() as u16,
-                pixel,
-            );
+        if let Some(clip) = clip.intersect(&self.screen_rect()) {
+            let pen = self.pen(colour, crate::draw::PAINT_SET, clip);
+            self.paint_rect(r, pen);
         }
     }
 
@@ -701,6 +703,74 @@ impl<H: Hal> RustyVdp<H> {
             Some(f) => Cow::Owned(f.glyph(c)),
             None => Cow::Borrowed(&self.font[usize::from(c)][..]),
         }
+    }
+
+    /// Draw a glyph 8 pixels wide, `rows`, at `(x, y)`, clipped to `clip`
+    /// (which is on the screen), as `paint` gives for the bits a pixel
+    /// has. `false`, drawing nothing, if it is clipped at the sides, or the
+    /// HAL has no packed rows.
+    fn draw_glyph_packed(
+        &mut self,
+        (x, y): (i32, i32),
+        rows: &[u8],
+        clip: Rect,
+        paint: impl FnOnce(u8) -> GlyphPaint,
+    ) -> bool {
+        if x < clip.x1 || x + 7 > clip.x2 {
+            return false;
+        }
+
+        let Some(bpp) = self.hal.video_packed_row(0).map(|row| row.bpp) else {
+            return false;
+        };
+
+        let (y0, y1) = (y.max(clip.y1), (y + rows.len() as i32 - 1).min(clip.y2));
+        if y0 > y1 {
+            return true;
+        }
+
+        let (paint, shift) = (paint(bpp), bpp.trailing_zeros());
+        let mut rows = rows[(y0 - y) as usize..].iter();
+
+        self.hal.video_packed_rows(y0 as u16..y1 as u16 + 1, |row| {
+            if let Some(&bits) = rows.next() {
+                packed::paint_glyph_row(row.words, shift, x as usize, bits, paint);
+            }
+        })
+    }
+
+    /// How characters are painted at the text cursor, given the bits a pixel
+    /// has.
+    fn opaque_paint(&self) -> impl FnOnce(u8) -> GlyphPaint + use<H> {
+        let fg = self.palette.pixel(self.text.fg);
+        let bg = self.palette.pixel(self.text.bg);
+
+        move |bpp| {
+            let bg = packed::replicate(bpp, bg);
+            let set = Brush {
+                clear: 0,
+                flip: packed::replicate(bpp, fg) ^ bg,
+            };
+            let cell = Brush {
+                clear: !0,
+                flip: bg,
+            };
+
+            GlyphPaint { cell, set }
+        }
+    }
+
+    /// The same at the graphics cursor, where only set pixels are, and the
+    /// pen for them.
+    fn transparent_paint(&self) -> (Pen, impl FnOnce(u8) -> GlyphPaint + use<H>) {
+        let (colour, paint) = (self.text.gfg, self.graphics.fg_paint);
+        let pen = self.pen(colour, paint, self.text.graphics_viewport);
+
+        let paint = move |bpp| GlyphPaint {
+            cell: Brush { clear: 0, flip: 0 },
+            set: pen.brush(bpp),
+        };
+        (pen, paint)
     }
 
     /// Draw `glyph` (of the active font) at `(x, y)` in the text colours,
@@ -733,6 +803,18 @@ impl<H: Hal> RustyVdp<H> {
             return;
         }
 
+        if fw == 8
+            && let Some(clip) = self.text.viewport.intersect(&self.screen_rect())
+            && self.draw_glyph_packed(
+                (x, y),
+                &glyph[..glyph.len().min(fh as usize)],
+                clip,
+                self.opaque_paint(),
+            )
+        {
+            return;
+        }
+
         let row_bytes = (fw as usize).div_ceil(8);
         let cell = Rect::new(x, y, x + fw - 1, y + fh - 1);
 
@@ -747,9 +829,9 @@ impl<H: Hal> RustyVdp<H> {
             self.palette.pixel(self.text.fg),
             self.palette.pixel(self.text.bg),
         );
-
         let mut span = [0u8; 256];
         let n = vis.width() as usize;
+
         for py in vis.y1..=vis.y2 {
             let row = &glyph[(py - y) as usize * row_bytes..];
             for (i, p) in span[..n].iter_mut().enumerate() {
@@ -768,6 +850,7 @@ impl<H: Hal> RustyVdp<H> {
 
     /// Scroll `region` by `(dx, dy)` pixels, filling the uncovered strip
     /// with the text background (FabGL's `Canvas::scroll`).
+    #[inline(never)]
     pub(crate) fn scroll_region(&mut self, region: Rect, dx: i32, dy: i32) {
         self.hide_sprites();
         let Some(r) = region.intersect(&self.screen_rect()) else {
@@ -1040,6 +1123,79 @@ impl<H: Hal> RustyVdp<H> {
         }
     }
 
+    /// If characters after one just plotted can be plotted by only drawing
+    /// them, where they go: they are in the system font, without the styles a
+    /// suspended terminal may leave set, on a row that needs no clipping, and
+    /// the cursor moves left to right.
+    pub(crate) fn start_run(&mut self) -> Option<TextRun> {
+        let t = &self.text;
+        if self.ttxt_mode
+            || t.behaviour != CursorBehaviour::default()
+            || t.font().is_some()
+            || t.font_size() != (8, 8)
+            || self.fabgl_canvas.glyph.styled()
+        {
+            return None;
+        }
+
+        let ((x, y), viewport) = self.with_active_cursor(|v| (v.text.cursor, v.text.viewport));
+        let t = &self.text;
+        let clip = if t.graphics_cursor {
+            t.graphics_viewport
+        } else {
+            t.viewport
+        };
+        let clip = clip.intersect(&self.screen_rect())?;
+
+        // The one after the last must fit too, or plotting that has more to
+        // do.
+        let end = viewport.x2.min(clip.x2) - 15;
+        if x < clip.x1.max(viewport.x1) || x > end || y < clip.y1 || y + 7 > clip.y2 {
+            return None;
+        }
+
+        let bpp = self.hal.video_packed_row(0)?.bpp;
+        let paint = if t.graphics_cursor {
+            self.transparent_paint().1(bpp)
+        } else {
+            self.opaque_paint()(bpp)
+        };
+
+        self.hide_sprites();
+        Some(TextRun { x, y, end, paint })
+    }
+
+    /// Plot the next character of a run, unless plotting it takes more than
+    /// drawing it.
+    #[inline]
+    pub(crate) fn plot_in_run(&mut self, c: u8, run: &mut TextRun) -> bool {
+        let c = usize::from(c);
+        if run.x > run.end || self.graphics.char_bitmaps[c] != crate::buffers::ALL_BUFFERS {
+            return false;
+        }
+
+        let Some((bpp, mut rows)) = self.hal.video_rows() else {
+            return false;
+        };
+
+        let at = (run.x as usize, run.y as usize);
+        packed::paint_glyph(
+            &mut rows,
+            bpp.trailing_zeros(),
+            at,
+            &self.font[c],
+            run.paint,
+        );
+
+        run.x += 8;
+        true
+    }
+
+    /// Put the cursor after the characters of a run.
+    pub(crate) fn end_run(&mut self, run: TextRun) {
+        self.with_active_cursor(|v| v.text.cursor.0 = run.x);
+    }
+
     /// Draw character `c` at `(x, y)` for the active cursor.
     fn draw_char_at_cursor(&mut self, c: u8, x: i32, y: i32) {
         self.text.clip = if self.text.graphics_cursor {
@@ -1063,11 +1219,18 @@ impl<H: Hal> RustyVdp<H> {
         if self.draw_char_bitmap(c, x, y) {
             // Drawn as a bitmap (VDU 23, 0, &92).
         } else {
-            let glyph = self.glyph(c).into_owned();
-            if self.text.graphics_cursor {
-                self.draw_glyph_transparent(x, y, &glyph);
+            let draw = if self.text.graphics_cursor {
+                Self::draw_glyph_transparent
             } else {
-                self.draw_glyph(x, y, &glyph);
+                Self::draw_glyph
+            };
+
+            if self.text.font().is_none() {
+                let glyph = self.font[usize::from(c)];
+                draw(self, x, y, &glyph);
+            } else {
+                let glyph = self.glyph(c).into_owned();
+                draw(self, x, y, &glyph);
             }
         }
     }
@@ -1076,10 +1239,21 @@ impl<H: Hal> RustyVdp<H> {
     /// pixels, in the graphics foreground colour and plotting mode,
     /// clipped to the graphics viewport.
     fn draw_glyph_transparent(&mut self, x: i32, y: i32, glyph: &[u8]) {
-        let (colour, paint) = (self.text.gfg, self.graphics.fg_paint);
-        let pen = self.pen(colour, paint, self.text.graphics_viewport);
-
+        let (pen, paint) = self.transparent_paint();
         let (fw, fh) = self.text.font_size();
+        self.hide_sprites();
+
+        if fw == 8
+            && self.draw_glyph_packed(
+                (x, y),
+                &glyph[..glyph.len().min(fh as usize)],
+                pen.clip,
+                paint,
+            )
+        {
+            return;
+        }
+
         let row_bytes = (fw as usize).div_ceil(8);
         let set = |row: &[u8], col: i32| row[col as usize / 8] & (0x80 >> (col % 8)) != 0;
 

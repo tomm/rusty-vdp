@@ -219,13 +219,13 @@ impl Frame {
     }
 
     /// Rows `a` and `b` (which differ), `a` to read and `b` to write.
-    fn row_pair(&mut self, a: usize, b: usize) -> (&[u8], &mut [u8]) {
+    fn row_pair(&mut self, a: usize, b: usize) -> (&[u32], &mut [u32]) {
         assert_ne!(a, b);
-        // SAFETY: as row_mut; rows a and b are distinct memory.
+        // SAFETY: as words_mut; rows a and b are distinct memory.
         unsafe {
             (
-                slice::from_raw_parts(self.rows[a].load(Ordering::Relaxed), self.stride),
-                slice::from_raw_parts_mut(self.rows[b].load(Ordering::Relaxed), self.stride),
+                slice::from_raw_parts(self.rows[a].load(Ordering::Relaxed).cast(), self.words),
+                slice::from_raw_parts_mut(self.rows[b].load(Ordering::Relaxed).cast(), self.words),
             )
         }
     }
@@ -235,14 +235,34 @@ impl Frame {
     /// end. The other rows in that span get rows the move covered, so
     /// their pixels are unspecified; rows outside it are unchanged.
     fn move_rows(&mut self, src: usize, h: usize, dst: usize) {
-        let rows = &self.rows;
         packed::move_rows(
-            |y| rows[y].load(Ordering::Relaxed),
-            |y, p| rows[y].store(p, Ordering::Relaxed),
+            &self.rows,
+            |row| row.load(Ordering::Relaxed),
+            |row, p| row.store(p, Ordering::Relaxed),
             src,
             h,
             dst,
         );
+    }
+}
+
+/// The rows of the framebuffer being drawn into ([`Video::rows`]).
+pub struct FrameRows<'a> {
+    rows: &'a [AtomicPtr<u8>],
+    words: usize,
+    _frame: core::marker::PhantomData<&'a mut Frame>,
+}
+
+impl packed::Rows for FrameRows<'_> {
+    #[inline(always)]
+    fn row(&mut self, y: usize) -> &mut [u32] {
+        let Some(row) = self.rows.get(y) else {
+            return &mut [];
+        };
+
+        // SAFETY: as Frame::words_mut, which `_frame` borrows it like; one
+        // row at a time, as this borrows `self`.
+        unsafe { slice::from_raw_parts_mut(row.load(Ordering::Relaxed).cast(), self.words) }
     }
 }
 
@@ -623,7 +643,7 @@ struct Scanout {
     /// Signal byte for a black pixel, with idle syncs.
     idle: u8,
     /// A copy of one row, for copy_rect.
-    scratch: Vec<u8>,
+    scratch: Vec<u32>,
     _lines: Vec<CapsBuffer<u32>>,
     _blank: CapsBuffer<u8>,
     _blank_vsync: CapsBuffer<u8>,
@@ -828,7 +848,7 @@ impl Video {
             shared,
             intr,
             idle,
-            scratch: vec![0; stride],
+            scratch: vec![0; stride.div_ceil(4)],
             _lines: lines,
             _blank: blank,
             _blank_vsync: blank_vsync,
@@ -1041,6 +1061,24 @@ impl Video {
         })
     }
 
+    /// The rows of the framebuffer being drawn into, and the bits a pixel
+    /// has.
+    #[inline]
+    pub fn rows(&mut self) -> Option<(u8, FrameRows<'_>)> {
+        let s = self.scanout.as_mut()?;
+        let bpp = s.bpp;
+        let frame = s.frame();
+
+        Some((
+            bpp,
+            FrameRows {
+                rows: &frame.rows,
+                words: frame.words,
+                _frame: core::marker::PhantomData,
+            },
+        ))
+    }
+
     /// Call `f` with each of `rows` of the framebuffer being drawn into;
     /// `false` if they are not all on screen.
     #[inline]
@@ -1119,14 +1157,13 @@ impl Video {
         let (sx, dx, w) = (usize::from(sx), usize::from(dx), usize::from(w));
 
         if sy == dy {
-            // Each row onto itself: through scratch, the source's bytes only.
-            let n = packed::per_byte(bpp);
-            let bytes = sx / n..(sx + w).div_ceil(n);
+            // Each row onto itself: through scratch, the source's words only.
+            let source = packed::words(bpp, sx, w);
             let mut scratch = core::mem::take(&mut s.scratch);
 
             for y in usize::from(sy)..usize::from(sy + h) {
-                let row = s.frame().row_mut(y);
-                scratch[bytes.clone()].copy_from_slice(&row[bytes.clone()]);
+                let row = s.frame().words_mut(y);
+                scratch[source.clone()].copy_from_slice(&row[source.clone()]);
                 packed::copy(&scratch, sx, row, dx, w, bpp);
             }
 

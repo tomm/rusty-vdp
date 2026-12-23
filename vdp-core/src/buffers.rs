@@ -290,13 +290,38 @@ impl MatrixSize {
     }
 }
 
+/// Things by 16-bit ID, such as buffers. (The standard library's own hash,
+/// made to withstand attacks, takes the ESP32 microseconds.)
+pub(crate) type IdMap<T> = HashMap<u16, T, std::hash::BuildHasherDefault<IdHasher>>;
+
+/// Spreads the bits of an ID, all [`IdMap`] needs.
+#[derive(Default)]
+pub(crate) struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u16(b.into());
+        }
+    }
+
+    #[inline]
+    fn write_u16(&mut self, id: u16) {
+        self.0 = (self.0 ^ u64::from(id)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
 /// The buffers, each a list of blocks in the order they were written; the
 /// matrices they hold; and the buffers called on events.
 #[derive(Debug, Default)]
 pub struct Buffers {
-    map: HashMap<u16, Vec<Block>>,
+    map: IdMap<Vec<Block>>,
     matrices: HashMap<u16, MatrixSize>,
-    callbacks: HashMap<u16, BTreeSet<u16>>,
+    callbacks: IdMap<BTreeSet<u16>>,
 }
 
 impl Buffers {

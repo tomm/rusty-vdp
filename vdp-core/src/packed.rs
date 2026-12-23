@@ -42,7 +42,7 @@ pub struct Row<'a> {
 
 /// A word of pixels all `value`.
 #[inline]
-fn replicate(bpp: u8, value: u8) -> u32 {
+pub(crate) fn replicate(bpp: u8, value: u8) -> u32 {
     let v = u32::from(value);
     match bpp {
         1 => 0xffff_ffff * (v & 1),
@@ -352,29 +352,398 @@ pub fn draw_image_row(row: Row<'_>, x: usize, image: &[[u32; 2]]) {
     let words = &mut row.words[bit >> 5..];
     let up = (bit & 31) as u32;
 
-    if up == 0 {
-        for (w, &[value, mask]) in words.iter_mut().zip(image) {
-            merge(w, value, mask);
+    // Each word takes the top of one of the image's and the bottom of the
+    // next (none of the first, if `up` is 0).
+    let both = |last: u32, now: u32| now << up | last >> 1 >> (31 - up);
+    let (mut last, mut last_mask) = (0, 0);
+
+    let n = words.len().min(image.len());
+    let (twos, rest) = words[..n].as_chunks_mut::<2>();
+    let (image_twos, image_rest) = image[..n].as_chunks::<2>();
+
+    for (to, &[[a, a_mask], [b, b_mask]]) in twos.iter_mut().zip(image_twos) {
+        let a_new = to[0] & !both(last_mask, a_mask) | both(last, a);
+        let b_new = to[1] & !both(a_mask, b_mask) | both(a, b);
+        read_before_writing();
+        to[0] = a_new;
+        to[1] = b_new;
+        (last, last_mask) = (b, b_mask);
+    }
+
+    for (w, &[a, a_mask]) in rest.iter_mut().zip(image_rest) {
+        merge(w, both(last, a), both(last_mask, a_mask));
+        (last, last_mask) = (a, a_mask);
+    }
+
+    if up != 0
+        && let Some(w) = words.get_mut(image.len())
+    {
+        merge(w, both(last, 0), both(last_mask, 0));
+    }
+}
+
+/// What painting does to a word of pixels: `w` becomes `w & !clear ^ flip`,
+/// in the bits that are painted. Every plotting mode is one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Brush {
+    pub clear: u32,
+    pub flip: u32,
+}
+
+impl Brush {
+    /// `w` painted, only the bits in `mask`.
+    #[inline(always)]
+    fn apply(self, w: u32, mask: u32) -> u32 {
+        w & !(self.clear & mask) ^ (self.flip & mask)
+    }
+}
+
+/// The rows of a framebuffer, for painting shapes on it: found once for a
+/// shape, then its rows cost little each ([`crate::Hal::video_rows`]).
+pub trait Rows {
+    /// The words of row `y`: none if it is off screen.
+    fn row(&mut self, y: usize) -> &mut [u32];
+}
+
+/// For HALs without packed rows.
+pub struct NoRows;
+
+impl Rows for NoRows {
+    fn row(&mut self, _y: usize) -> &mut [u32] {
+        &mut []
+    }
+}
+
+/// Some neighbouring pixels of a row, as the words they are in: worked out
+/// once for all the rows of a rectangle.
+#[derive(Clone, Copy, Debug)]
+pub struct Columns {
+    first: usize,
+    /// How many words, less one.
+    more: usize,
+    /// The bits that are theirs in the first word, and in the last.
+    left: u32,
+    right: u32,
+}
+
+impl Columns {
+    /// Pixels `x0..=x1` (`x0 <= x1`), at `1 << shift` bits a pixel.
+    #[inline(always)]
+    pub fn new(shift: u32, x0: usize, x1: usize) -> Self {
+        let (bit0, bit1) = (x0 << shift, ((x1 + 1) << shift) - 1);
+        let first = bit0 >> 5;
+
+        Columns {
+            first,
+            more: (bit1 >> 5) - first,
+            left: !0 << (bit0 & 31),
+            right: !0 >> (31 - (bit1 & 31)),
+        }
+    }
+
+    /// Paint them in a row.
+    #[inline(always)]
+    pub fn paint(&self, words: &mut [u32], brush: Brush) {
+        if brush.clear == !0 {
+            self.fill(words, brush.flip);
+        } else {
+            self.change(words, brush);
+        }
+    }
+
+    /// Set them in a row to those of `value`.
+    #[inline(always)]
+    pub fn fill(&self, words: &mut [u32], value: u32) {
+        let brush = Brush {
+            clear: !0,
+            flip: value,
+        };
+
+        if let Some(middle) = self.paint_ends(words, brush) {
+            let (eights, rest) = middle.as_chunks_mut::<8>();
+            eights.iter_mut().for_each(|w| *w = [value; 8]);
+            rest.iter_mut().for_each(|w| *w = value);
+        }
+    }
+
+    /// Paint them in a row with a brush that keeps some of what is there.
+    #[inline(always)]
+    pub fn change(&self, words: &mut [u32], brush: Brush) {
+        let (keep, flip) = (!brush.clear, brush.flip);
+
+        if let Some(middle) = self.paint_ends(words, brush) {
+            let (fours, rest) = middle.as_chunks_mut::<4>();
+            for w in fours {
+                let [a, b, c, d] = *w;
+                let (a, b) = (a & keep ^ flip, b & keep ^ flip);
+                let (c, d) = (c & keep ^ flip, d & keep ^ flip);
+                read_before_writing();
+                *w = [a, b, c, d];
+            }
+            rest.iter_mut().for_each(|w| *w = *w & keep ^ flip);
+        }
+    }
+
+    /// Paint the first word and the last, and return those between.
+    #[inline(always)]
+    fn paint_ends<'a>(&self, words: &'a mut [u32], brush: Brush) -> Option<&'a mut [u32]> {
+        let words = words.get_mut(self.first..)?;
+        if self.more == 0 {
+            let w = words.first_mut()?;
+            *w = brush.apply(*w, self.left & self.right);
+            return None;
+        }
+
+        let [a, middle @ .., b] = words.get_mut(..=self.more)? else {
+            return None;
+        };
+
+        let new_a = brush.apply(*a, self.left);
+        let new_b = brush.apply(*b, self.right);
+        read_before_writing();
+        *a = new_a;
+        *b = new_b;
+        Some(middle)
+    }
+}
+
+/// Keep the compiler from moving reads of memory after this, or writes
+/// before: going back and forth between them is slow on the ESP32, where it
+/// has to put a `MEMW` between a write and a read (for the PSRAM cache).
+///
+/// What has been read should be in separate variables: an array, being
+/// memory, is written to the stack and read back.
+#[inline(always)]
+fn read_before_writing() {
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// Copy `from` to `to`, as far as they go: for a few words, for which
+/// `copy_from_slice` takes longer to get going.
+#[inline(always)]
+pub fn copy_words(to: &mut [u32], from: &[u32]) {
+    let n = to.len().min(from.len());
+    let (fours, rest) = to[..n].as_chunks_mut::<4>();
+    let (from_fours, from_rest) = from[..n].as_chunks::<4>();
+
+    for (to, from) in fours.iter_mut().zip(from_fours) {
+        let [a, b, c, d] = *from;
+        read_before_writing();
+        *to = [a, b, c, d];
+    }
+
+    for (to, from) in rest.iter_mut().zip(from_rest) {
+        *to = *from;
+    }
+}
+
+/// Paint pixels `x0..=x1` (`x0 <= x1`) of a row with `brush`, at `1 <<
+/// shift` bits a pixel.
+#[inline(always)]
+pub fn paint(words: &mut [u32], shift: u32, x0: usize, x1: usize, brush: Brush) {
+    Columns::new(shift, x0, x1).paint(words, brush);
+}
+
+/// Paint pixel `x` of a row with `brush`, at `1 << shift` bits a pixel.
+#[inline(always)]
+pub fn paint_pixel(words: &mut [u32], shift: u32, x: usize, brush: Brush) {
+    let bit = x << shift;
+    if let Some(w) = words.get_mut(bit >> 5) {
+        *w = brush.apply(*w, ((1 << (1 << shift)) - 1) << (bit & 31));
+    }
+}
+
+/// Paint up to 32 bits of a row from bit `bit`: each `w & !clear ^ flip`.
+#[inline(always)]
+fn paint_bits(words: &mut [u32], bit: usize, clear: u32, flip: u32) {
+    let (first, shift) = (bit >> 5, bit as u32 & 31);
+
+    let mut change = |i: usize, clear: u32, flip: u32| {
+        if let Some(w) = words.get_mut(i) {
+            *w = if clear == !0 {
+                flip
+            } else {
+                *w & !clear ^ flip
+            };
+        }
+    };
+
+    change(first, clear << shift, flip << shift);
+
+    // What does not fit goes to the next word.
+    let (clear, flip) = (clear >> 1 >> (31 - shift), flip >> 1 >> (31 - shift));
+    if clear | flip != 0 {
+        change(first + 1, clear, flip);
+    }
+}
+
+/// For each 4 bits of a glyph's row (the leftmost pixel in the highest), all
+/// the bits of the pixels set, at `bpp` bits a pixel.
+const fn glyph_masks(bpp: usize) -> [u32; 16] {
+    let mut table = [0; 16];
+    let mut i = 0;
+
+    while i < 16 {
+        let mut x = 0;
+        while x < 4 {
+            if i & (8 >> x) != 0 {
+                table[i] |= ((1 << bpp) - 1) << (x * bpp);
+            }
+            x += 1;
+        }
+        i += 1;
+    }
+
+    table
+}
+
+static GLYPH_MASKS: [[u32; 16]; 4] = [
+    glyph_masks(1),
+    glyph_masks(2),
+    glyph_masks(4),
+    glyph_masks(8),
+];
+
+/// How to paint a glyph 8 pixels wide: its cell with `cell` (or not at all,
+/// if that does nothing), and at the same time its set pixels with `set`.
+#[derive(Clone, Copy, Debug)]
+pub struct GlyphPaint {
+    pub cell: Brush,
+    pub set: Brush,
+}
+
+/// Paint the 8 pixels of a glyph's row `bits` (the leftmost in the highest)
+/// from pixel `x`.
+#[inline(always)]
+pub fn paint_glyph_row(words: &mut [u32], shift: u32, x: usize, bits: u8, paint: GlyphPaint) {
+    let masks = &GLYPH_MASKS[shift as usize & 3];
+    let (left, right) = (masks[usize::from(bits >> 4)], masks[usize::from(bits & 15)]);
+    let bit = x << shift;
+
+    let mut half = |bit: usize, mask: u32, all: u32| {
+        let clear = all & paint.cell.clear | mask & paint.set.clear;
+        let flip = all & paint.cell.flip ^ mask & paint.set.flip;
+        if clear | flip != 0 {
+            paint_bits(words, bit, clear, flip);
+        }
+    };
+
+    if shift == 3 {
+        half(bit, left, !0);
+        half(bit + 32, right, !0);
+    } else {
+        let bits = 4 << shift;
+        half(bit, left | right << bits, !0 >> (32 - 2 * bits));
+    }
+}
+
+/// Paint a glyph 8 pixels wide, `glyph`, at `(x, y)`, all of it on the
+/// screen: as [`paint_glyph_row`] for each row, but a column of words at a
+/// time, with little to work out for each.
+#[inline(never)]
+pub fn paint_glyph(
+    rows: &mut impl Rows,
+    shift: u32,
+    (x, y): (usize, usize),
+    glyph: &[u8; 8],
+    paint: GlyphPaint,
+) {
+    let masks = &GLYPH_MASKS[shift as usize & 3];
+    let half = 4 << shift;
+
+    // At 8 bits a pixel, the left 4 pixels and the right 4 take a word each.
+    for right in [false, true] {
+        if right && shift < 3 {
+            break;
+        }
+
+        let all = if shift == 3 {
+            !0
+        } else {
+            !0 >> (32 - 2 * half)
+        };
+        let mask = |bits: u8| {
+            let (left, low) = (masks[usize::from(bits >> 4)], masks[usize::from(bits & 15)]);
+            match (shift, right) {
+                (3, false) => left,
+                (3, true) => low,
+                _ => left | low << half,
+            }
+        };
+
+        let bit = (x << shift) + if right { 32 } else { 0 };
+        let (word, up) = (bit >> 5, bit as u32 & 31);
+
+        paint_column(rows, word, y, glyph, paint, all << up, |bits| {
+            mask(bits) << up
+        });
+
+        // What does not fit is in the next word.
+        let down = 31 - up;
+        if all >> 1 >> down != 0 {
+            paint_column(rows, word + 1, y, glyph, paint, all >> 1 >> down, |bits| {
+                mask(bits) >> 1 >> down
+            });
+        }
+    }
+}
+
+/// Paint what is in word `word` of each row of a glyph: its cell is the bits
+/// in `all`, and its set pixels those of `mask`.
+#[inline(always)]
+fn paint_column(
+    rows: &mut impl Rows,
+    word: usize,
+    y: usize,
+    glyph: &[u8; 8],
+    paint: GlyphPaint,
+    all: u32,
+    mask: impl Fn(u8) -> u32,
+) {
+    let GlyphPaint { cell, set } = paint;
+    let (keep, cell_flip) = (!(cell.clear & all), cell.flip & all);
+
+    for (y, &bits) in (y..).zip(glyph) {
+        let mask = mask(bits);
+        if let Some(w) = rows.row(y).get_mut(word) {
+            let flip = cell_flip ^ mask & set.flip;
+            *w = if keep == 0 {
+                flip
+            } else {
+                *w & keep & !(mask & set.clear) ^ flip
+            };
+        }
+    }
+}
+
+/// Paint row `y` of a tile made by [`pack_tile`], flipped (bit 0 in X, bit 1
+/// in Y), from pixel `x` of a row.
+pub fn draw_tile_row(row: Row<'_>, x: usize, tile: &TileRows, y: usize, flip: u8) {
+    let [mut a, mut b] = tile[if flip & 2 != 0 { 7 - y } else { y } & 7];
+    let bit = x * usize::from(row.bpp);
+
+    if row.bpp == 8 {
+        if flip & 1 != 0 {
+            (a, b) = (b.swap_bytes(), a.swap_bytes());
+        }
+
+        for (bit, v) in [(bit, a), (bit + 32, b)] {
+            let opaque = v & 0x8080_8080;
+            let clear = (opaque << 1).wrapping_sub(opaque >> 7);
+            paint_bits(row.words, bit, clear, v & 0x7f7f_7f7f);
         }
         return;
     }
 
-    // Each word takes the top of one of the image's and the bottom of the
-    // next.
-    let mut last = [0; 2];
-    for (w, &[value, mask]) in words.iter_mut().zip(image) {
-        let down = 32 - up;
-        merge(
-            w,
-            value << up | last[0] >> down,
-            mask << up | last[1] >> down,
-        );
-        last = [value, mask];
+    if flip & 1 != 0 {
+        let reverse = match row.bpp {
+            1 => reverse::<1>,
+            2 => reverse::<2>,
+            _ => reverse::<4>,
+        };
+        (a, b) = (reverse(a), reverse(b));
     }
-
-    if let Some(w) = words.get_mut(image.len()) {
-        merge(w, last[0] >> (32 - up), last[1] >> (32 - up));
-    }
+    paint_bits(row.words, bit, b, a);
 }
 
 /// The rows of an 8x8 tile as [`draw_tiles`] draws them, made by
@@ -577,50 +946,65 @@ fn draw_tile_words_8(words: &mut [u32], tiles: &[(&TileRows, u8)], y: usize, ski
 }
 
 /// Copy `w` pixels from `src` at `sx` to `dst` at `dx`.
-pub fn copy(src: &[u8], sx: usize, dst: &mut [u8], dx: usize, w: usize, bpp: u8) {
-    let n = per_byte(bpp);
-    if (sx ^ dx) & (n - 1) != 0 {
-        copy_shifted(src, sx, dst, dx, w, bpp);
+pub fn copy(src: &[u32], sx: usize, dst: &mut [u32], dx: usize, w: usize, bpp: u8) {
+    if w == 0 {
         return;
     }
 
-    // Same position within bytes: whole bytes move as they are.
-    let end = dx + w;
-    let (a, b) = (dx.next_multiple_of(n).min(end), end / n * n);
-    let s = |x: usize| x + sx - dx;
+    let shift = bpp.trailing_zeros();
+    let to = Columns::new(shift, dx, dx + w - 1);
 
-    for x in (dx..a).chain(b.max(a)..end) {
-        put(dst, bpp, x, get(src, bpp, s(x)));
+    // A row is a stream of bits: each word of `dst` is two words of `src`
+    // shifted together, from `skip` words further on.
+    let from = (sx as isize - dx as isize) << shift;
+    let (skip, down) = (from >> 5, from as u32 & 31);
+    let word = |i: usize| {
+        let i = i.checked_add_signed(skip);
+        i.and_then(|i| src.get(i)).copied().unwrap_or(0)
+    };
+    let both = |a: u32, b: u32| a >> down | b << 1 << (31 - down);
+    let made = |i: usize| both(word(i), word(i + 1));
+
+    let (first, last) = (to.first, to.first + to.more);
+    if first == last {
+        merge(
+            &mut dst[first],
+            made(first) & to.left & to.right,
+            to.left & to.right,
+        );
+        return;
     }
 
-    if a < b {
-        dst[a / n..b / n].copy_from_slice(&src[s(a) / n..s(b) / n]);
-    }
-}
+    merge(&mut dst[first], made(first) & to.left, to.left);
+    merge(&mut dst[last], made(last) & to.right, to.right);
 
-/// [`copy`] where the pixels sit at different places within their bytes:
-/// a row is a little-endian stream of bits, pixel `x` at bit `x * bpp`, so
-/// each whole byte of `dst` is two bytes of `src` shifted together.
-fn copy_shifted(src: &[u8], sx: usize, dst: &mut [u8], dx: usize, w: usize, bpp: u8) {
-    let n = per_byte(bpp);
-    let end = dx + w;
-    let (a, b) = (dx.next_multiple_of(n).min(end), end / n * n);
-    let s = |x: usize| x + sx - dx;
-
-    for x in (dx..a).chain(b.max(a)..end) {
-        put(dst, bpp, x, get(src, bpp, s(x)));
+    let middle = &mut dst[first + 1..last];
+    if middle.is_empty() {
+        return;
     }
 
-    if a < b {
-        // The pixels a whole byte takes all lie within the copy, so both
-        // source bytes do too (the shift is never 0 here).
-        let bit = s(a) * usize::from(bpp);
-        let (first, shift) = (bit / 8, (bit % 8) as u32);
-        let from = &src[first..first + (b - a) / n + 1];
+    let from = &src[(first + 1).wrapping_add_signed(skip)..];
+    if down == 0 {
+        middle.copy_from_slice(&from[..middle.len()]);
+        return;
+    }
 
-        for (d, pair) in dst[a / n..b / n].iter_mut().zip(from.windows(2)) {
-            *d = pair[0] >> shift | pair[1] << (8 - shift);
-        }
+    let mut before = from[0];
+    let (fours, rest) = middle.as_chunks_mut::<4>();
+    let (from, from_rest) = from[1..].split_at(4 * fours.len());
+
+    for (to, from) in fours.iter_mut().zip(from.as_chunks::<4>().0) {
+        let [a, b, c, d] = *from;
+        let (w, x) = (both(before, a), both(a, b));
+        let (y, z) = (both(b, c), both(c, d));
+        read_before_writing();
+        *to = [w, x, y, z];
+        before = d;
+    }
+
+    for (to, &a) in rest.iter_mut().zip(from_rest) {
+        *to = both(before, a);
+        before = a;
     }
 }
 
@@ -687,34 +1071,50 @@ pub fn render(bpp: u8, table: &[u32; 512], src: &[u8], dst: &mut [u32]) {
 /// written one at a time with `set`, never as a block, so a reader on
 /// another core only ever sees whole entries (at worst some rows twice,
 /// for a moment).
-pub fn move_rows<T: Copy>(
-    get: impl Fn(usize) -> T,
-    mut set: impl FnMut(usize, T),
+pub fn move_rows<R, T: Copy>(
+    rows: &[R],
+    get: impl Fn(&R) -> T,
+    set: impl Fn(&R, T),
     src: usize,
     h: usize,
     dst: usize,
 ) {
+    let d = src.abs_diff(dst);
+    let span = &rows[src.min(dst)..src.max(dst) + h];
+    let Some(first) = span.first().filter(|_| d != 0 && h != 0) else {
+        return;
+    };
+
+    // Nearly always a text line or less.
+    let (mut few, mut many) = ([get(first); 16], Vec::new());
+    let covered = if d <= few.len() {
+        &mut few[..d]
+    } else {
+        many.resize(d, get(first));
+        &mut many
+    };
+
+    let mut keep = |rows: &[R]| {
+        for (to, row) in covered.iter_mut().zip(rows) {
+            *to = get(row);
+        }
+    };
+
     if dst > src {
-        let d = dst - src;
-        let covered: Vec<T> = (src + h..dst + h).map(&get).collect();
-
-        for y in (src..src + h).rev() {
-            set(y + d, get(y));
+        keep(&span[h..]);
+        for (to, from) in span[d..].iter().zip(&span[..h]).rev() {
+            set(to, get(from));
         }
-
-        for (i, p) in covered.into_iter().enumerate() {
-            set(src + i, p);
+        for (to, &row) in span.iter().zip(&*covered) {
+            set(to, row);
         }
-    } else if src > dst {
-        let d = src - dst;
-        let covered: Vec<T> = (dst..src).map(&get).collect();
-
-        for y in src..src + h {
-            set(y - d, get(y));
+    } else {
+        keep(span);
+        for (to, from) in span.iter().zip(&span[d..]) {
+            set(to, get(from));
         }
-
-        for (i, p) in covered.into_iter().enumerate() {
-            set(dst + h + i, p);
+        for (to, &row) in span[h..].iter().zip(&*covered) {
+            set(to, row);
         }
     }
 }
@@ -952,21 +1352,72 @@ mod tests {
     }
 
     #[test]
+    fn glyphs_match_their_rows() {
+        struct Screen(Vec<Vec<u32>>);
+        impl Rows for Screen {
+            fn row(&mut self, y: usize) -> &mut [u32] {
+                self.0.get_mut(y).map_or(&mut [], |row| row)
+            }
+        }
+
+        let brush = |clear: u32, flip: u32| Brush { clear, flip };
+        let glyph = [0x81, 0x7e, 0x00, 0xff, 0x35, 0xc4, 0x1f, 0xf0];
+
+        for bpp in [1u8, 2, 4, 8] {
+            let r = |v| replicate(bpp, v);
+            for (cell, set) in [
+                (brush(!0, r(1)), brush(0, r(1) ^ r(0))),
+                (brush(!0, r(2)), brush(0, r(2) ^ r(3))),
+                (brush(0, 0), brush(!0, r(1))),
+                (brush(0, 0), brush(0, r(3))),
+                (brush(0, 0), brush(r(2), r(2))),
+            ] {
+                let paint = GlyphPaint { cell, set };
+                for x in 0..40 {
+                    let blank: Vec<Vec<u32>> = (0..10u32)
+                        .map(|y| {
+                            (0..12)
+                                .map(|i| (y * 12 + i).wrapping_mul(0x9e37_79b9))
+                                .collect()
+                        })
+                        .collect();
+                    let (mut want, mut got) = (Screen(blank.clone()), Screen(blank));
+                    let shift = bpp.trailing_zeros();
+
+                    for (y, &bits) in (1..).zip(&glyph) {
+                        paint_glyph_row(want.row(y), shift, x, bits, paint);
+                    }
+                    paint_glyph(&mut got, shift, (x, 1), &glyph, paint);
+                    assert_eq!(got.0, want.0, "{bpp} bpp, x {x}, {paint:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn copy_matches_pixel_by_pixel() {
         let width = 64;
 
         for bpp in [1, 2, 4, 8] {
-            let src: Vec<u8> = (0..stride(width, bpp))
-                .map(|i| (i * 89 + 37) as u8)
+            let words = stride(width, bpp).div_ceil(4) as u32;
+            let src: Vec<u32> = (0..words)
+                .map(|i| (i + 37).wrapping_mul(0x9e37_79b9))
                 .collect();
-            let blank: Vec<u8> = (0..stride(width, bpp)).map(|i| (i * 13) as u8).collect();
+            let blank: Vec<u32> = (0..words)
+                .map(|i| (i + 5).wrapping_mul(0x85eb_ca6b))
+                .collect();
+            let bits = u32::from(bpp);
+            let at = |x: usize| (x * usize::from(bpp) / 32, x as u32 * bits % 32);
+            let mask = !0u32 >> (32 - bits);
 
             for sx in 0..20 {
                 for dx in 0..20 {
                     for w in 0..=width - sx.max(dx) {
                         let mut want = blank.clone();
                         for i in 0..w {
-                            put(&mut want, bpp, dx + i, get(&src, bpp, sx + i));
+                            let ((s, sb), (d, db)) = (at(sx + i), at(dx + i));
+                            let v = src[s] >> sb & mask;
+                            want[d] = want[d] & !(mask << db) | v << db;
                         }
 
                         let mut got = blank.clone();
@@ -1021,7 +1472,7 @@ mod tests {
             let mut rows: Vec<usize> = (0..12).collect();
             let cell: Vec<core::cell::Cell<usize>> = rows.iter().map(|&r| r.into()).collect();
 
-            move_rows(|y| cell[y].get(), |y, r| cell[y].set(r), src, h, dst);
+            move_rows(&cell, |c| c.get(), |c, r| c.set(r), src, h, dst);
             let got: Vec<usize> = cell.iter().map(|c| c.get()).collect();
             let (lo, hi) = (src.min(dst), src.max(dst) + h);
 

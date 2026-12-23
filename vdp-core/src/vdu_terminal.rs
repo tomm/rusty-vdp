@@ -374,8 +374,7 @@ impl<H: Hal> RustyVdp<H> {
             self.terminal_event(ev);
         }
 
-        let frame = self.frame_duration();
-        self.show_sprites_after(frame);
+        self.show_sprites_after_frame();
     }
 
     /// A decoded key, in terminal mode or suspended: FabGL's keyboard

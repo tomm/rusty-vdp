@@ -419,10 +419,24 @@ impl Layers {
     /// them, for a screen of `bpp` bits a pixel. `false` if there is not the
     /// memory.
     fn pack_tiles(&mut self, bpp: u8, lut: &[u8; 64]) -> bool {
-        let Some(buffer) = self.layer_buffer.as_ref().filter(|b| !b.rendered) else {
+        if self.layer_buffer.as_ref().is_none_or(|b| b.rendered) {
+            return true;
+        }
+
+        self.pack_for(bpp, lut);
+        let Some(buffer) = &self.layer_buffer else {
             return true;
         };
 
+        buffer.cells.iter().all(|cell| {
+            let bank = self.banks[cell.bank()].as_mut();
+            cell.id == 0 || bank.is_none_or(|bank| bank.pack(cell.id, bpp, lut))
+        })
+    }
+
+    /// Forget the tiles made up for other pixels than those of `bpp` and
+    /// `lut`.
+    fn pack_for(&mut self, bpp: u8, lut: &[u8; 64]) {
         let current = self
             .packed_for
             .as_ref()
@@ -433,11 +447,6 @@ impl Layers {
                 bank.valid.fill(false);
             }
         }
-
-        buffer.cells.iter().all(|cell| {
-            let bank = self.banks[cell.bank()].as_mut();
-            cell.id == 0 || bank.is_none_or(|bank| bank.pack(cell.id, bpp, lut))
-        })
     }
 }
 
@@ -654,6 +663,12 @@ impl<H: Hal> RustyVdp<H> {
             return;
         }
 
+        let x = i32::from(x) * 8 - i32::from(ox);
+        let y = i32::from(y) * 8 - i32::from(oy);
+        if self.draw_tile_packed((bank, id), (x, y), attribute & 3) {
+            return;
+        }
+
         let Some(bank) = &self.layers.banks[usize::from(bank)] else {
             return;
         };
@@ -678,9 +693,6 @@ impl<H: Hal> RustyVdp<H> {
             format: Format::Rgba2222,
             data: BlockData::new(tile),
         };
-
-        let x = i32::from(x) * 8 - i32::from(ox);
-        let y = i32::from(y) * 8 - i32::from(oy);
 
         self.draw_tile_bitmap(&bitmap, x, y);
     }
@@ -767,6 +779,47 @@ impl<H: Hal> RustyVdp<H> {
         let clip = self.pen(Rgb222::BLACK, PAINT_SET, self.text.clip).clip;
         let lut = self.palette.bitmap_pixels();
         self.layers.draw_buffer(&mut self.hal, clip, lut);
+    }
+
+    /// Draw tile `id` of `bank`, flipped, at `(x, y)` in screen pixels, as
+    /// made up for the screen. `false`, drawing nothing, if it is clipped at
+    /// the sides, or there is no bank, no packed rows or no memory.
+    fn draw_tile_packed(&mut self, (bank, id): (u8, u8), (x, y): (i32, i32), flip: u8) -> bool {
+        let Some(clip) = self.text.clip.intersect(&self.screen_rect()) else {
+            return true;
+        };
+        if x < clip.x1 || x + 7 > clip.x2 {
+            return false;
+        }
+
+        let Some(bpp) = self.hal.video_packed_row(0).map(|row| row.bpp) else {
+            return false;
+        };
+
+        let lut = self.palette.bitmap_pixels();
+        self.layers.pack_for(bpp, lut);
+        let made = self.layers.banks[usize::from(bank)]
+            .as_mut()
+            .is_some_and(|bank| bank.pack(id, bpp, lut));
+        if !made {
+            return false;
+        }
+
+        self.hide_sprites();
+        let (y0, y1) = (y.max(clip.y1), (y + 7).min(clip.y2));
+        let Some(bank) = &self.layers.banks[usize::from(bank)] else {
+            return false;
+        };
+        if y0 > y1 {
+            return true;
+        }
+
+        let tile = &bank.packed[usize::from(id)];
+        let mut tile_y = (y0 - y) as usize;
+        self.hal.video_packed_rows(y0 as u16..y1 as u16 + 1, |row| {
+            packed::draw_tile_row(row, x as usize, tile, tile_y, flip);
+            tile_y += 1;
+        })
     }
 
     /// Draw a tile engine bitmap at `(x, y)` in screen pixels.

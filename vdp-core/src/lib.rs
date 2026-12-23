@@ -32,6 +32,7 @@ mod events;
 pub mod font;
 pub mod graphics;
 mod hexload;
+mod input;
 pub mod keyboard;
 pub(crate) mod layers;
 pub mod matrix;
@@ -103,6 +104,11 @@ pub fn boot_banner() -> String {
 
 /// Hardware abstraction layer implemented by each platform.
 pub trait Hal: Sized {
+    /// What [`Hal::video_rows`] returns: [`packed::NoRows`] if nothing.
+    type Rows<'a>: packed::Rows
+    where
+        Self: 'a;
+
     /// Acquire and initialise the platform hardware.
     ///
     /// Panics if the hardware cannot be initialised (e.g. called twice on a
@@ -133,6 +139,12 @@ pub trait Hal: Sized {
     /// already read from the link. `false` when not known.
     fn serial_ready(&self) -> bool {
         false
+    }
+
+    /// Take `N` bytes of VDPSerial that [`Hal::read_input`] would return at
+    /// once; `None`, taking none, if there may not be as many.
+    fn serial_take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        None
     }
 
     /// Wait at most `timeout` for the next key event or mouse report
@@ -266,6 +278,10 @@ pub trait Hal: Sized {
         let _ = y;
         None
     }
+
+    /// All the rows of the framebuffer being drawn into and the bits a pixel
+    /// has, to paint shapes on; `None` if the HAL has no packed rows.
+    fn video_rows(&mut self) -> Option<(u8, Self::Rows<'_>)>;
 
     /// Call `f` with each of rows `rows` (all on screen) in turn, as
     /// [`Hal::video_packed_row`], for HALs that can find several more
@@ -425,6 +441,8 @@ pub struct RustyVdp<H: Hal> {
     initialised: bool,
     /// Current screen mode (set in the HAL by [`RustyVdp::set_mode`]).
     mode: VideoMode,
+    /// How long a frame of it lasts.
+    frame_duration: Duration,
     /// Logical palette and colour to pixel value mapping.
     palette: Palette,
     copper: copper::Copper,
@@ -434,6 +452,8 @@ pub struct RustyVdp<H: Hal> {
     text: TextContext,
     /// Graphics coordinates, points and plotting modes.
     graphics: GraphicsContext,
+    /// Bitmaps plotted more than once, made up for the screen.
+    plotted: sprites::Images,
     /// The system font, including redefined characters.
     font: Box<[Glyph; 256]>,
     /// Fonts made from buffers (`VDU 23, 0, &95`), by buffer ID.
@@ -462,7 +482,7 @@ pub struct RustyVdp<H: Hal> {
     /// `VDU 23, 0, &A1, 0`: the firmware updater is unlocked.
     updater_unlocked: bool,
     /// VDU bytes from [`RustyVdp::write_vdu`] still to be processed.
-    injected: VecDeque<u8>,
+    injected: input::Injected,
     /// Echo mode (VDP variable `&0110`).
     echo: echo::Echo,
     /// Keyboard decoding state.
@@ -482,7 +502,7 @@ pub struct RustyVdp<H: Hal> {
     /// Data stored by `VDU 23, 0, &A0`.
     buffers: Buffers,
     /// Bitmaps made from buffers, by buffer ID.
-    bitmaps: std::collections::HashMap<u16, bitmaps::Bitmap>,
+    bitmaps: buffers::IdMap<bitmaps::Bitmap>,
     /// Sprites (`VDU 23, 27`).
     sprites: sprites::Sprites,
     /// The tile engine (`VDU 23, 0, &C2`).
@@ -506,7 +526,7 @@ pub struct RustyVdp<H: Hal> {
     /// Where "set output 0" sends them.
     original_output: Output,
     /// VDP variables set by `VDU 23, 0, &F8`.
-    variables: HashMap<u16, u16>,
+    variables: buffers::IdMap<u16>,
     /// The real-time clock.
     rtc: rtc::Rtc,
     /// The frame (as [`VideoFrame::count`]) the vsync callbacks were last
@@ -565,6 +585,7 @@ impl<H: Hal> RustyVdp<H> {
             hal,
             initialised: false,
             mode: STARTUP_MODE,
+            frame_duration: paged::frame_duration(&STARTUP_MODE),
             palette: Palette::new(STARTUP_MODE.info.colours),
             copper: copper::Copper::default(),
             legacy_modes: false,
@@ -574,6 +595,7 @@ impl<H: Hal> RustyVdp<H> {
                 STARTUP_MODE.info.colours,
             ),
             graphics: GraphicsContext::new(STARTUP_MODE.info.width, STARTUP_MODE.info.height),
+            plotted: sprites::Images::default(),
             font: Box::new(AGON_FONT),
             fonts: HashMap::new(),
             font_serial: 0,
@@ -587,7 +609,7 @@ impl<H: Hal> RustyVdp<H> {
             console_mode: false,
             zdi: zdi::Zdi::default(),
             updater_unlocked: false,
-            injected: VecDeque::new(),
+            injected: input::Injected::default(),
             echo: echo::Echo::default(),
             keyboard: Keyboard::new(),
             pending_input: VecDeque::new(),
@@ -599,7 +621,7 @@ impl<H: Hal> RustyVdp<H> {
             },
             audio: AudioSource::new(),
             buffers: Buffers::default(),
-            bitmaps: std::collections::HashMap::new(),
+            bitmaps: Default::default(),
             sprites: sprites::Sprites::default(),
             layers: layers::Layers::default(),
             mouse: mouse::Mouse::default(),
@@ -610,7 +632,7 @@ impl<H: Hal> RustyVdp<H> {
             callback_depth: 0,
             output: Output::Serial,
             original_output: Output::Serial,
-            variables: HashMap::new(),
+            variables: Default::default(),
             rtc,
             vsync_frame: None,
             terminal_state: vdu_terminal::TerminalState::Disabled,
@@ -714,6 +736,7 @@ impl<H: Hal> RustyVdp<H> {
 
         self.restart_frame_timing();
         self.mode = mode;
+        self.frame_duration = paged::frame_duration(&mode);
 
         // FabGL's paint state starts again (`resetPaintState`), then
         // agon-vdp's text overwrites.
@@ -807,7 +830,9 @@ impl<H: Hal> RustyVdp<H> {
 
         // Keys typed on DBGSerial in console mode, as agon-vdp's
         // `handleKeyboardAndMouse`.
-        while self.poll_console() {}
+        if self.console_mode {
+            while self.poll_console() {}
+        }
 
         if !self.processor_active() {
             self.process_paused();
@@ -867,8 +892,7 @@ impl<H: Hal> RustyVdp<H> {
                 self.process_event_queue();
 
                 // Sprites come back once a frame while drawing goes on.
-                let frame = self.frame_duration();
-                self.show_sprites_after(frame);
+                self.show_sprites_after_frame();
             }
             Some(input @ (Input::Key(_) | Input::Mouse(_))) => self.handle_user_input(input),
             None => {
@@ -936,7 +960,7 @@ impl<H: Hal> RustyVdp<H> {
     /// MOS. Arguments missing from `data` are read from VDPSerial.
     pub fn write_vdu(&mut self, data: &[u8]) {
         self.hide_cursor();
-        self.injected.extend(data);
+        self.injected.push(data);
         while let Some(c) = self.injected.pop_front() {
             self.vdu_command(c);
         }
@@ -961,6 +985,47 @@ impl<H: Hal> RustyVdp<H> {
         let b = self.read_arg_t();
         self.push_echo(b.unwrap_or(0xFF));
         b
+    }
+
+    /// The next `N` bytes of a VDU command's arguments, if they can all be
+    /// taken at once: this is quicker than one by one. Otherwise `None`, and
+    /// none are taken.
+    #[inline]
+    fn take_args<const N: usize>(&mut self) -> Option<[u8; N]> {
+        if self.input.is_some() {
+            return None;
+        }
+
+        let args = if self.injected.is_empty() {
+            self.hal.serial_take()?
+        } else {
+            self.injected.take()?
+        };
+
+        self.push_echo_slice(&args);
+        Some(args)
+    }
+
+    /// The next `N` bytes of a VDU command's arguments; `None` as soon as
+    /// one times out.
+    #[inline]
+    fn read_args<const N: usize>(&mut self) -> Option<[u8; N]> {
+        if let Some(args) = self.take_args() {
+            return Some(args);
+        }
+
+        self.wait_for_args()
+    }
+
+    /// [`Self::read_args`], when they are not all there yet.
+    #[inline(never)]
+    fn wait_for_args<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let mut args = [0; N];
+        for a in &mut args {
+            *a = self.read_byte_t()?;
+        }
+
+        Some(args)
     }
 
     /// [`Self::read_byte_t`] without the echo.
@@ -1291,13 +1356,39 @@ pub(crate) mod tests {
                 .collect()
         }
 
+        /// The words of the buffer being drawn: quicker to compare than
+        /// its pixels.
+        fn words(&self) -> &[u32] {
+            &self.buffers[self.drawing].words
+        }
+
         /// Row `y` of the buffer being drawn.
         fn row(&mut self, y: u16) -> packed::Row<'_> {
             self.buffers[self.drawing].row(y)
         }
     }
 
+    /// The buffer being drawn.
+    pub(crate) struct TestRows<'a>(&'a mut Framebuffer);
+
+    impl packed::Rows for TestRows<'_> {
+        fn row(&mut self, y: usize) -> &mut [u32] {
+            let start = y * self.0.stride;
+            self.0
+                .words
+                .get_mut(start..start + self.0.stride)
+                .unwrap_or_default()
+        }
+    }
+
     impl Hal for TestHal {
+        type Rows<'a> = TestRows<'a>;
+
+        fn video_rows(&mut self) -> Option<(u8, TestRows<'_>)> {
+            let buffer = &mut self.buffers[self.drawing];
+            (!self.spans_only).then_some((buffer.bpp, TestRows(buffer)))
+        }
+
         fn new() -> Self {
             Self::default()
         }
@@ -1814,6 +1905,147 @@ pub(crate) mod tests {
                 assert!(screen == spans.hal().framebuffer(), "mode {mode}, step {i}");
                 assert!(screen != last, "mode {mode}, step {i} drew nothing");
                 last = screen;
+            }
+        }
+    }
+
+    #[test]
+    fn text_draws_the_same_together_and_one_by_one() {
+        // Each mode by itself, so that they are done at the same time.
+        std::thread::scope(|s| {
+            for mode in [8, 9, 10, 11] {
+                s.spawn(move || text_together_and_one_by_one(mode));
+            }
+        });
+    }
+
+    fn text_together_and_one_by_one(mode: u8) {
+        let mut seed = 7u32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 12) % n
+        };
+        let mut viewport = |v: u8| -> Vec<u8> {
+            let (x, y) = (random(20) as u16, random(15) as u16);
+            let (r, b) = (x + 1 + random(290) as u16, y + 1 + random(220) as u16);
+            if v == 28 {
+                [28, x / 8, b / 8, r / 8, y / 8].map(|n| n as u8).to_vec()
+            } else {
+                let corners = [x, 239 - b, r, 239 - y].map(u16::to_le_bytes);
+                [&[24][..], &corners.concat()].concat()
+            }
+        };
+        let viewports: Vec<Vec<u8>> = (0..12).map(|i| viewport([28, 24][i % 2])).collect();
+
+        let (mut together, mut single) = (booted_vdp(&[]), booted_vdp(&[]));
+        let mut both = |bytes: &[u8]| both_write(&mut together, &mut single, bytes);
+
+        both(&[22, mode, 23, 0, 0xC0, 0]);
+        // A character shown as a bitmap, and one redefined.
+        both(&[23, 27, 0, 3, 23, 27, 2, 8, 0, 8, 0, 255, 0, 170, 255]);
+        both(&[23, 0, 0x92, b'q', 3, 0xFA]);
+        both(&[23, b'z', 1, 2, 4, 8, 16, 32, 64, 255]);
+
+        for i in 0..200 {
+            let mut v = match i % 9 {
+                0 => viewports[random(12) as usize].clone(),
+                1 => vec![4 + random(2) as u8],
+                2 => vec![
+                    23,
+                    16,
+                    [0, 0, 1, 2, 4, 8, 16, 32, 64][random(9) as usize],
+                    0,
+                ],
+                3 => vec![26],
+                _ => vec![],
+            };
+            v.extend([17, random(64) as u8, 17, 128 + random(64) as u8]);
+            v.extend([18, random(8) as u8, random(64) as u8]);
+            if random(3) > 0 {
+                v.extend([31, random(42) as u8, random(32) as u8]);
+            }
+
+            let (x, y) = (random(330) as i16, random(250) as i16);
+            v.extend([25, 4]);
+            v.extend([x.to_le_bytes(), y.to_le_bytes()].concat());
+            both_write(&mut together, &mut single, &v);
+
+            // Styles a suspended terminal may leave set.
+            let glyph = terminal::GlyphOptions {
+                bold: i % 10 == 3,
+                italic: i % 10 == 5,
+                underline: i % 10 == 7,
+                ..Default::default()
+            };
+            together.fabgl_canvas.glyph = glyph;
+            single.fabgl_canvas.glyph = glyph;
+
+            let n = 1 + random(50);
+            let text: Vec<u8> = (0..n)
+                .map(|_| match random(20) {
+                    0 => b'q',
+                    1 => b'z',
+                    2 => 0x80 + random(128) as u8,
+                    _ => b' ' + random(95) as u8,
+                })
+                .collect();
+
+            together.write_vdu(&text);
+            for &c in &text {
+                single.vdu_peek(c, false);
+            }
+            single.show_sprites();
+
+            assert!(
+                together.hal().words() == single.hal().words(),
+                "mode {mode}, text {i}"
+            );
+            assert_eq!(together.text.cursor, single.text.cursor);
+            assert_eq!(together.graphics.p1, single.graphics.p1);
+        }
+    }
+
+    fn both_write(a: &mut RustyVdp<TestHal>, b: &mut RustyVdp<TestHal>, bytes: &[u8]) {
+        a.write_vdu(bytes);
+        b.write_vdu(bytes);
+    }
+
+    #[test]
+    fn bitmaps_plotted_again_are_the_same() {
+        let plot = |x: i16, y: i16| {
+            let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
+            [25, 0xED, x[0], x[1], y[0], y[1]]
+        };
+
+        for mode in [8, 9, 10, 11] {
+            let (mut cached, mut fresh) = (booted_vdp(&[]), booted_vdp(&[]));
+            let mut setup = vec![22, mode, 23, 0, 0xC0, 0];
+            for id in 0..11u8 {
+                setup.extend([23, 27, 0, id, 23, 27, 1, 9 + id, 0, 8, 0]);
+                for i in 0..(9 + u32::from(id)) * 8 {
+                    let a = if i % 5 == 3 { 0 } else { 255 };
+                    let n = i + u32::from(id);
+                    setup.extend([(n * 5) as u8, (n * 11) as u8, (n * 29) as u8, a]);
+                }
+            }
+            both_write(&mut cached, &mut fresh, &setup);
+
+            for i in 0..300i16 {
+                let id = (i / 3 * 7 % 11) as u8;
+                let mut v = vec![23, 27, 0, id];
+                v.extend(plot(i * 37 % 330 - 5, i * 53 % 250 - 5));
+                if i % 50 == 20 {
+                    // Other colours, and another picture.
+                    v.extend([19, (i / 50) as u8 + 1, (i % 64) as u8]);
+                    v.extend([0, 0, 0, 23, 0, 0xA0, id, 0xFA, 24, 0]);
+                }
+
+                fresh.plotted = Default::default();
+                both_write(&mut cached, &mut fresh, &v);
+                assert!(
+                    cached.hal().words() == fresh.hal().words(),
+                    "mode {mode}, plot {i}"
+                );
             }
         }
     }

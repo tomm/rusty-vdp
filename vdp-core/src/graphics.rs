@@ -8,7 +8,7 @@
 //!
 //! PLOT draws through [`crate::draw`], in all eight GCOL plotting modes.
 
-use crate::draw::{LineStyle, PAINT_INVERT, PAINT_SET, Pen};
+use crate::draw::{Batch, LineStyle, PAINT_INVERT, PAINT_SET, Pen};
 use crate::protocol::FAST_COMMS_TIMEOUT;
 use crate::text::Rect;
 use crate::{Hal, RustyVdp, debug_log, graphics_log};
@@ -258,6 +258,12 @@ impl GraphicsContext {
     }
 }
 
+/// The square root of `n`, rounded down.
+fn isqrt(n: u64) -> i32 {
+    // The ESP32 is much quicker with 32 bits.
+    u32::try_from(n).map_or_else(|_| n.isqrt() as i32, |n| n.isqrt() as i32)
+}
+
 impl<H: Hal> RustyVdp<H> {
     /// The pen for PLOT colour mode `mode & 3`: 1 foreground, 2 logical
     /// inverse, 3 background (0, a move, as 1), clipped to the graphics
@@ -361,26 +367,33 @@ impl<H: Hal> RustyVdp<H> {
             0x90 | 0x98 => {
                 // The radius is the last move; in modes over twice as wide
                 // as tall, pixels are twice as tall as wide.
-                let (rx, ry) = (f64::from(g.rp1.0), f64::from(g.rp1.1));
+                let square = |v: i16| u64::from(v.unsigned_abs()).pow(2);
                 let tall = g.width > 2 * g.height;
-                let size = 2.0 * (rx * rx + ry * ry * if tall { 4.0 } else { 1.0 }).sqrt();
-                let h = if tall { size / 2.0 } else { size };
+                let r2 = square(g.rp1.0) + square(g.rp1.1) * if tall { 4 } else { 1 };
+                // Whole numbers of pixels: twice the square root, and once.
+                let size = isqrt(4 * r2);
+                let h = if tall { isqrt(r2) } else { size };
 
-                self.draw_circle(p2.0, p2.1, size as i32, h as i32, operation == 0x98, pen);
+                self.draw_circle(p2.0, p2.1, size, h, operation == 0x98, pen);
             }
             0xa0 => {
                 // Centre, start (giving the radius), end (a direction).
-                self.paint_points(crate::arcs::arc(p3, p2, p1), pen);
+                let mut canvas = self.canvas(pen);
+                crate::arcs::arc(p3, p2, p1, |x, y| canvas.pixel(x, y));
             }
             0xa8 | 0xb0 => {
-                let rows = if operation == 0xa8 {
-                    crate::arcs::segment(p3, p2, p1)
-                } else {
-                    crate::arcs::sector(p3, p2, p1)
+                let mut canvas = self.canvas(pen);
+                let mut batch = Batch::new();
+                let paint = |y, x1: i32, x2: i32| {
+                    batch.push(&mut canvas, y, x1.min(x2), x1.max(x2));
                 };
-                for (y, x1, x2) in rows {
-                    self.paint_span(y, x1, x2, pen);
+
+                if operation == 0xa8 {
+                    crate::arcs::segment(p3, p2, p1, paint);
+                } else {
+                    crate::arcs::sector(p3, p2, p1, paint);
                 }
+                batch.finish(&mut canvas);
             }
             0xb8 => {
                 let (clip, bg) = (self.text.graphics_viewport, self.text.gbg);

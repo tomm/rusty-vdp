@@ -19,6 +19,9 @@
 *AgonHALE9push_echo*
 *AgonHALE11read_byte_t*
 *AgonHALE10read_arg_t*
+*RustyVdp*AgonHALE9read_args*
+*RustyVdp*AgonHALE9take_args*
+*8vdp_core5input*8Injected*
 *AgonHALE11read_serial*
 _RNvXCs*_8agon_hal*_8vdp_core3Hal10read_input
 
@@ -27,21 +30,20 @@ _RNvXCs*_8agon_hal*_8vdp_core3Hal10read_input
 *AgonHALE12show_sprites*
 *AgonHALE18show_sprites_after*
 *AgonHALE19process_event_queue*
-*AgonHALE12poll_console*
 *AgonHALE14vsync_deadline*
-*AgonHALE14frame_duration*
 *AgonHALE11hide_cursor*
 _RNvM*_3std3sys3pal4unix4timeNtB*_8Timespec*
 _RNv*_3std4timeNtB*_7Instant*
 
 # Graphics.
 *AgonHALE4plot*
+*AgonHALE19set_graphics_colour*
+*8vdp_core8graphics5isqrt*
 _RNvMs*_NtCs*_8vdp_core4draw*
 _RINvMs*_NtCs*_8vdp_core4draw*
 _RNvNtCs*_8vdp_core4draw*
 _RNvNtCs*_8vdp_core6packed*
-*AgonHALE16draw_bitmap_data*
-*AgonHALE18draw_bitmap_packed*
+_RINvNtCs*_8vdp_core7bitmaps10draw_image*
 
 # Sprites, taken off and shown again around drawing.
 *7spritesINt*AgonHALE4save*
@@ -51,6 +53,11 @@ _RNvNtCs*_8vdp_core6packed*
 # Text.
 *AgonHALE9plot_char*
 *AgonHALE9vdu_print*
+*AgonHALE9start_run*
+_RINvNtCs*_8vdp_core6packed11paint_glyph*
+*AgonHALE13scroll_region*
+*AgonHALE12fill_clipped*
+*AgonHALE15set_text_colour*
 
 # Framebuffer access.
 _RNvM*_NtCs*_8agon_hal5video*
@@ -62,12 +69,21 @@ _RNvXCs*_8agon_hal*_8vdp_core3Hal??video_*
 !*Hal20video_set_hw_sprites*
 !*Hal23video_set_palette_bands*
 !*Hal18video_swap_buffers*
+!*Hal15video_fill_rect*
+!*Hal14video_xor_rect*
 !*5Video8set_mode*
+# Working out a shape's rows: a few small loops, that take turns with
+# painting them (Canvas::spans, which is here).
+!*8vdp_core4draw*AgonHALE20draw_sheared_ellipse*
+!*8vdp_core4draw*AgonHALE17draw_dotted_line*
+!*8vdp_core4draw*AgonHALE15draw_thick_line*
+!*8vdp_core4draw*AgonHALE9copy_move*
+!*8vdp_core4draw16sheared_row_ends*
+!*8vdp_core4draw12thick_offset*
+!*8vdp_core4draw*ellipse_rows*
 # Worth it only for work done often: a flood or a tile layer takes
 # milliseconds, in a few small loops.
-!*8vdp_core4drawNtB*_4Rows*
 !*AgonHALE10flood_fill*
 !*8vdp_core6packed*draw_tile*
 !*8vdp_core6packed*pack_tile*
-!*8vdp_core6packed10scan_right*
-!*8vdp_core6packed9scan_left*
+!*8vdp_core6packed*pack_image*

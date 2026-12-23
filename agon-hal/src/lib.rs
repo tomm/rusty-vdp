@@ -86,6 +86,13 @@ pub struct AgonHAL {
 }
 
 impl Hal for AgonHAL {
+    type Rows<'a> = crate::video::FrameRows<'a>;
+
+    #[inline]
+    fn video_rows(&mut self) -> Option<(u8, Self::Rows<'_>)> {
+        self.video.rows()
+    }
+
     fn new() -> Self {
         // Required once so that patches to the ESP-IDF runtime are linked in.
         esp_idf_svc::sys::link_patches();
@@ -202,6 +209,19 @@ impl Hal for AgonHAL {
 
     fn serial_ready(&self) -> bool {
         self.vdp_rx_pos < self.vdp_rx_len
+    }
+
+    #[inline]
+    fn serial_take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        // Traced bytes are printed one by one.
+        if cfg!(feature = "trace-vdpserial") {
+            return None;
+        }
+
+        let held = self.vdp_rx.get(self.vdp_rx_pos..self.vdp_rx_len)?;
+        let bytes = *held.first_chunk()?;
+        self.vdp_rx_pos += N;
+        Some(bytes)
     }
 
     fn read_input(&mut self, timeout: Duration) -> Option<Input> {

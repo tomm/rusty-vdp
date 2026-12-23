@@ -296,6 +296,12 @@ impl HostHAL {
 }
 
 impl Hal for HostHAL {
+    type Rows<'a> = vdp_core::packed::NoRows;
+
+    fn video_rows(&mut self) -> Option<(u8, Self::Rows<'_>)> {
+        None
+    }
+
     /// A HAL with nothing connected: the connector is dropped, so VDPSerial
     /// reads time out and writes are discarded, like an unplugged cable.
     fn new() -> Self {
